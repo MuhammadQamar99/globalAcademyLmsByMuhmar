@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Global Academy Admin</title><meta name="robots" content="noindex">
+<link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;600;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="css/style.css"></head>
+<body>
+<header class="top"><img src="assets/logo.png" alt="" onerror="this.style.display='none'"><div><h1>Marks admin</h1><p>Global Academy</p></div></header>
+<main>
+<p class="note">Your changes are saved in this browser only. Students see them after you download results.json and upload it to Netlify (see Publish at the bottom).</p>
+<p id="msg" role="status"></p>
+<section class="panel"><h2>Classes</h2>
+<div class="row"><input id="newClass" placeholder="Class name, e.g. Grade 9-A"><button id="addClass">Add class</button></div><ul id="classList"></ul></section>
+<section class="panel"><h2>Subjects</h2>
+<div class="row"><input id="newSubj" placeholder="Subject name"><input id="newTotal" type="number" min="1" value="100" aria-label="Total marks"><button id="addSubj">Add subject</button></div><ul id="subjList"></ul></section>
+<section class="panel"><h2>Enter marks</h2>
+<form id="stForm"><div class="grid">
+<label>Student name<input id="sName" required></label><label>Roll number<input id="sRoll"></label>
+<label>Class<select id="sClass" required></select></label></div>
+<div class="grid" id="marksFields"></div>
+<button type="submit">Save student</button> <button type="reset" class="ghost">Clear form</button></form></section>
+<section class="panel"><h2>Import marks</h2>
+<p>Use a sheet with the columns Name, Roll, Class, then one column per subject. New classes and subjects are created automatically.</p>
+<label>Excel or CSV file<input id="fileIn" type="file" accept=".xlsx,.xls,.csv"></label>
+<label>Photo of a marks sheet<input id="photoIn" type="file" accept="image/*" capture="environment"></label>
+<label>Text (first line is the header, values separated by commas)<textarea id="txt" rows="6" placeholder="Name,Roll,Class,Math,English&#10;Ali Raza,101,Grade 9-A,78,85"></textarea></label>
+<p><button id="impTxt">Import text</button></p></section>
+<section class="panel"><h2>Students</h2><div class="scroll"><table><thead><tr><th>Name</th><th>Roll</th><th>Class</th><th>Total</th><th></th></tr></thead><tbody id="stRows"></tbody></table></div></section>
+<section class="panel"><h2>Publish</h2>
+<p>Download results.json, put it in the data folder of your site (replace the old file), then upload the folder to Netlify again.</p>
+<div class="row"><button id="dl">Download results.json</button><button id="clear" class="ghost">Remove all students</button><button id="discard" class="ghost">Discard my changes</button></div></section>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
+<script src="js/store.js"></script><script src="js/admin.js"></script>
+</body></html>
