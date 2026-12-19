@@ -12,7 +12,6 @@
    DEMO MODE (sample data stored in this browser only).
    ------------------------------------------------------------------ */
 window.APP_CONFIG = {
-  SUPABASE_URL:
-    "https://supabase.com/dashboard/project/ofnyagqothtaacdhicdq", // e.g. "https://abcdefgh.supabase.co"
+  SUPABASE_URL: "https://ofnyagqothtaacdhicdq.supabase.co", // e.g. "https://abcdefgh.supabase.co"
   SUPABASE_ANON_KEY: "sb_publishable__7KoKbeJbWAx5Fx0mHkY2w_3-SiPA8L", // e.g. "eyJhbGciOi..."
 };
