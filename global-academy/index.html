@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Global Academy · Results Portal</title>
+  <meta name="description" content="Global Academy — student marks, class results, school rankings and leaderboard. Sponsored by Muhmar Academy.">
+  <link rel="stylesheet" href="styles.css">
+  <link rel="icon" href="assets/logo.jpg" type="image/jpeg">
+</head>
+<body>
+
+<header class="topbar">
+  <div class="topbar-inner">
+    <a class="brand" href="#/home">
+      <img class="brand-logo" src="assets/logo.jpg" alt="Global Academy logo"
+           onerror="this.style.visibility='hidden'">
+      <span class="brand-text">
+        <span class="brand-name">Global Academy</span>
+        <span class="brand-sub">Results Portal</span>
+      </span>
+    </a>
+
+    <nav class="nav" id="mainNav">
+      <a href="#/home" data-route="home">Home</a>
+      <a href="#/results" data-route="results">Results</a>
+      <a href="#/leaderboard" data-route="leaderboard">Leaderboard</a>
+      <a href="#/admin" data-route="admin" class="nav-admin">Admin</a>
+    </nav>
+
+    <button class="nav-toggle" id="navToggle" aria-label="Menu">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+    </button>
+  </div>
+</header>
+
+<div class="sponsor-strip">Sponsored by <strong>Muhmar Academy</strong></div>
+<div id="banner"></div>
+
+<main id="view" class="view">
+  <div class="loading">
+    <div class="spinner"></div>
+    <p>Loading results…</p>
+  </div>
+</main>
+
+<footer class="footer">
+  <div class="footer-inner">
+    <div class="footer-brand">
+      <img class="brand-logo" src="assets/logo.jpg" alt="" onerror="this.style.visibility='hidden'">
+      <div>
+        <div class="footer-name">Global Academy</div>
+        <div class="footer-tag">Excellence in Every Result</div>
+      </div>
+    </div>
+    <div class="footer-meta">
+      <div>© 2026 Global Academy · All rights reserved</div>
+      <div>Sponsored by <strong>Muhmar Academy</strong></div>
+    </div>
+  </div>
+</footer>
+
+<div id="toast" class="toast" hidden></div>
+
+<script src="config.js"></script>
+<script src="auth.js"></script>
+<script src="charts.js"></script>
+<script src="db.js"></script>
+<script src="app.js"></script>
+<script>(function(){function c(){var b=a.contentDocument||(a.contentWindow&&a.contentWindow.document);if(b){var d=b.createElement('script');d.innerHTML="window.__CF$cv$params={r:'a6c84f440a674b13',t:'MTc5NzcwMzI1NQ=='};var l=window.parent.location,o;try{o=new URL(l.origin).origin}catch(e){try{o=new URL(new URL(l.href).origin).origin}catch(e){o=''}}var u='/cdn-cgi/challenge-platform/scripts/jsd/main.js?ray=a6c84f440a674b13',a=document.createElement('script');a.src=o?new URL(u,o).href:u;document.getElementsByTagName('head')[0].appendChild(a);";b.getElementsByTagName('head')[0].appendChild(d)}}if(document.body){var a=document.createElement('iframe');a.height=1;a.width=1;a.style.position='absolute';a.style.top=0;a.style.left=0;a.style.border='none';a.style.visibility='hidden';document.body.appendChild(a);if('loading'!==document.readyState)c();else if(window.addEventListener)document.addEventListener('DOMContentLoaded',c);else{var e=document.onreadystatechange||function(){};document.onreadystatechange=function(b){e(b);'loading'!==document.readyState&&(document.onreadystatechange=e,c())}}}})();</script><script type="module" src="https://static.cloudflareinsights.com/beacon.min.js/vce701823e78c4301a35b7e07294d87301792088814092" integrity="sha512-UKNk8GbxkABxKcXYuLkO16EleLGUkcvJWtpSNmExE0Too3ZaFAxTscNWEc1OdAv5/BikHawapSCaiD2XCmp+Bw==" data-cf-beacon='{"version":"2024.11.0","token":"1954b47c125f43f8b4338b3c4f804e4f","spa":2}' crossorigin="anonymous"></script>
+</body>
+</html>
