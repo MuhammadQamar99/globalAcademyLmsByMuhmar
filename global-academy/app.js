@@ -1,0 +1,1508 @@
+/* ==================================================================
+   Global Academy — Results Portal (SPA)
+   Routes: #/home · #/results · #/leaderboard · #/admin
+   ================================================================== */
+(() => {
+  "use strict";
+
+  /* ---------------- utilities ---------------- */
+  const $ = (s, r = document) => r.querySelector(s);
+  const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
+  const esc = v => String(v ?? "").replace(/[&<>"']/g,
+    c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+  const GRADES = [[90, "A+"], [80, "A"], [70, "B"], [60, "C"], [50, "D"], [0, "F"]];
+  function gradeOf(p) {
+    if (p == null) return null;
+    for (const [c, g] of GRADES) if (p >= c) return g;
+    return "F";
+  }
+  const gradeCls = g => "grade-" + String(g || "").toLowerCase().replace("+", "p");
+  const pctCls = p => (p == null ? "" : p >= 50 ? "good" : p >= 40 ? "mid" : "low");
+  function fmt(v) {
+    if (v == null || isNaN(v)) return "—";
+    const n = Number(v);
+    return Number.isInteger(n) ? String(n) : String(Math.round(n * 100) / 100);
+  }
+  const initials = name => String(name || "?").trim().split(/\s+/)
+    .map(w => w[0]).slice(0, 2).join("").toUpperCase();
+
+  /* ---------------- state ---------------- */
+  const state = { classes: [], subjects: [], students: [], exams: [], marks: [], ready: false };
+  const ui = {
+    search: "", studentId: null, classFilter: "", lbClass: "",
+    adminTab: "org", entryExam: "", entryClass: "",
+    importMode: "marks", preview: null
+  };
+
+  async function loadAll() {
+    const [classes, subjects, students, exams, marks] = await Promise.all([
+      DB.list("classes"), DB.list("subjects"), DB.list("students"),
+      DB.list("exams"), DB.list("marks")
+    ]);
+    state.classes = classes;
+    state.subjects = subjects;
+    state.students = students;
+    state.exams = exams.sort((a, b) => String(a.exam_date || "").localeCompare(String(b.exam_date || "")));
+    state.marks = marks;
+    state.ready = true;
+  }
+
+  /* lookups */
+  const classMap = () => new Map(state.classes.map(c => [c.id, c]));
+  const subjMap = () => new Map(state.subjects.map(s => [s.id, s]));
+  const examMap = () => new Map(state.exams.map(e => [e.id, e]));
+  const stuMap = () => new Map(state.students.map(s => [s.id, s]));
+  const classSubjects = cid => state.subjects.filter(s => s.class_id === cid);
+  const classStudents = cid => state.students
+    .filter(s => s.class_id === cid)
+    .sort((a, b) => String(a.roll_no).localeCompare(String(b.roll_no)));
+
+  function studentStats(sid) {
+    let obt = 0, mx = 0;
+    const perSubj = {}, perExam = {};
+    for (const m of state.marks) {
+      if (m.student_id !== sid) continue;
+      const ex = state.exams.find(e => e.id === m.exam_id);
+      if (!ex) continue;
+      const o = Number(m.obtained), x = Number(ex.max_marks);
+      obt += o; mx += x;
+      const ps = perSubj[m.subject_id] || (perSubj[m.subject_id] = { obt: 0, mx: 0 });
+      ps.obt += o; ps.mx += x;
+      const pe = perExam[m.exam_id] || (perExam[m.exam_id] = { obt: 0, mx: 0, n: 0 });
+      pe.obt += o; pe.mx += x; pe.n++;
+    }
+    const pct = mx ? Math.round(1000 * obt / mx) / 10 : null;
+    return { obt, mx, pct, grade: gradeOf(pct), perSubj, perExam };
+  }
+
+  function classRanking(cid) {
+    return classStudents(cid)
+      .map(s => ({ s, st: studentStats(s.id) }))
+      .filter(x => x.st.pct != null)
+      .sort((a, b) => b.st.pct - a.st.pct);
+  }
+
+  function schoolStats() {
+    let obt = 0, mx = 0;
+    for (const m of state.marks) {
+      const ex = state.exams.find(e => e.id === m.exam_id);
+      if (!ex) continue;
+      obt += Number(m.obtained); mx += Number(ex.max_marks);
+    }
+    const withMarks = state.students.filter(s => studentStats(s.id).pct != null);
+    const passed = withMarks.filter(s => studentStats(s.id).pct >= 50).length;
+    return {
+      students: state.students.length,
+      classes: state.classes.length,
+      subjects: state.subjects.length,
+      exams: state.exams.length,
+      avg: mx ? Math.round(1000 * obt / mx) / 10 : null,
+      pass: withMarks.length ? Math.round(100 * passed / withMarks.length) : null
+    };
+  }
+
+  function subjectAverages() {
+    const map = new Map();
+    const sm = subjMap(), em = examMap();
+    for (const m of state.marks) {
+      const ex = em.get(m.exam_id), sj = sm.get(m.subject_id);
+      if (!ex || !sj) continue;
+      const e = map.get(sj.name) || { name: sj.name, obt: 0, mx: 0, n: 0 };
+      e.obt += Number(m.obtained); e.mx += Number(ex.max_marks); e.n++;
+      map.set(sj.name, e);
+    }
+    return Array.from(map.values())
+      .map(e => ({ name: e.name, pct: e.mx ? Math.round(1000 * e.obt / e.mx) / 10 : 0, n: e.n }))
+      .sort((a, b) => b.pct - a.pct);
+  }
+
+  function gradeDistribution() {
+    const counts = { "A+": 0, "A": 0, "B": 0, "C": 0, "D": 0, "F": 0 };
+    for (const s of state.students) {
+      const st = studentStats(s.id);
+      if (st.grade) counts[st.grade]++;
+    }
+    return counts;
+  }
+
+  function topStudents(n, classId) {
+    let list = state.students;
+    if (classId) list = list.filter(s => s.class_id === classId);
+    return list
+      .map(s => ({ s, st: studentStats(s.id) }))
+      .filter(x => x.st.pct != null)
+      .sort((a, b) => b.st.pct - a.st.pct)
+      .slice(0, n);
+  }
+
+  /* ---------------- toast / banner ---------------- */
+  let toastTimer = null;
+  function toast(msg, kind) {
+    const t = $("#toast");
+    t.textContent = msg;
+    t.className = "toast " + (kind || "");
+    t.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { t.hidden = true; }, 3200);
+  }
+
+  function renderBanner() {
+    const b = $("#banner");
+    if (DB.mode === "demo") {
+      b.innerHTML = `<div class="banner warn">
+        <span>📁 <strong>Demo mode</strong> — showing sample data saved in this browser only.
+        Connect your Supabase database (see <code class="inline">SETUP.md</code>) before going live.</span>
+      </div>`;
+    } else if (DB.cloudBroken) {
+      b.innerHTML = `<div class="banner warn">
+        <span>⚠️ Could not reach Supabase — check the URL &amp; key in <code class="inline">config.js</code>.
+        Showing sample data instead.</span>
+      </div>`;
+    } else {
+      b.innerHTML = "";
+    }
+  }
+
+  /* ================= HOME ================= */
+  function pageHome() {
+    const s = schoolStats();
+    const top3 = topStudents(3);
+    const subs = subjectAverages();
+    const dist = gradeDistribution();
+    const distMax = Math.max(...Object.values(dist), 1);
+
+    if (!state.classes.length) {
+      return `<div class="card"><div class="card-body" style="text-align:center;padding:56px 20px">
+        <h2 style="margin-top:0">Welcome to Global Academy 👋</h2>
+        <p style="color:var(--muted);max-width:460px;margin:8px auto 18px">
+          No data yet. Open the <a href="#/admin">Admin</a> panel to add your first class,
+          subjects, students and marks — or upload an Excel sheet.</p>
+        <a class="btn gold" href="#/admin">Open Admin Panel</a>
+      </div></div>`;
+    }
+
+    return `
+    <div class="hero">
+      <img class="hero-logo" src="assets/logo.svg" alt="Global Academy"
+           onerror="this.style.visibility='hidden'">
+      <div class="hero-text">
+        <h1>Global Academy — Results Portal</h1>
+        <p>Every mark, every subject, every class — in one place.
+           Search any student's result, compare class performance and track the school leaderboard.</p>
+        <span class="hero-chip">Sponsored by Muhmar Academy</span>
+      </div>
+    </div>
+
+    <div class="kpi-grid">
+      <div class="kpi navy"><div class="kpi-label">Students</div>
+        <div class="kpi-value">${s.students}</div>
+        <div class="kpi-note">across ${s.classes} classes</div></div>
+      <div class="kpi"><div class="kpi-label">Subjects</div>
+        <div class="kpi-value">${s.subjects}</div>
+        <div class="kpi-note">taught across all classes</div></div>
+      <div class="kpi gold"><div class="kpi-label">Exams</div>
+        <div class="kpi-value">${s.exams}</div>
+        <div class="kpi-note">${state.marks.length} marks recorded</div></div>
+      <div class="kpi green"><div class="kpi-label">School Average</div>
+        <div class="kpi-value">${s.avg == null ? "—" : s.avg + "%"}</div>
+        <div class="kpi-note">pass rate ${s.pass == null ? "—" : s.pass + "%"}</div></div>
+    </div>
+
+    <div class="grid-2">
+      <div class="card">
+        <div class="card-head"><h3>Subject Averages</h3><span class="card-note">School-wide %</span></div>
+        <div class="chart" id="chart-subjects"></div>
+      </div>
+      <div class="card">
+        <div class="card-head"><h3>Grade Distribution</h3><span class="card-note">Students by overall grade</span></div>
+        <div class="chart" id="chart-grades"></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head"><h3>Top Students</h3>
+        <a href="#/leaderboard">Full leaderboard →</a></div>
+      <div class="table-wrap"><table class="table">
+        <thead><tr><th class="num" style="width:64px">Rank</th><th>Student</th><th>Class</th>
+          <th class="num">Scored</th><th class="num">%</th><th>Grade</th></tr></thead>
+        <tbody>
+        ${top3.map((x, i) => `
+          <tr class="clickable" data-act="open-student" data-id="${x.s.id}">
+            <td class="num rank-pos ${i < 3 ? "top" : ""}">${i + 1}</td>
+            <td class="strong">${esc(x.s.name)}
+              <div style="font-size:11.5px;color:var(--muted);font-weight:400">${esc(x.s.roll_no)}</div></td>
+            <td>${esc(className(x.s.class_id))}</td>
+            <td class="num">${fmt(x.st.obt)}/${fmt(x.st.mx)}</td>
+            <td class="num pct ${pctCls(x.st.pct)}">${x.st.pct}%</td>
+            <td><span class="badge ${gradeCls(x.st.grade)}">${x.st.grade}</span></td>
+          </tr>`).join("")}
+        ${top3.length ? "" : `<tr><td colspan="6" class="empty">No marks recorded yet.</td></tr>`}
+        </tbody>
+      </table></div>
+    </div>`;
+  }
+
+  function wireHome() {
+    const subs = subjectAverages();
+    hBarChart("chart-subjects",
+      subs.map(x => x.name), subs.map(x => x.pct),
+      { max: 100, suffix: "%", color: "#143a66" });
+    const dist = gradeDistribution();
+    barChart("chart-grades",
+      Object.keys(dist), Object.values(dist),
+      { max: Math.max(...Object.values(dist), 1), colors: ["#16a34a", "#1d5fa8", "#60a5fa", "#f59e0b", "#fbbf24", "#ef4444"] });
+  }
+
+  const className = cid => (state.classes.find(c => c.id === cid) || {}).name || "—";
+
+  /* ================= RESULTS ================= */
+  function pageResults() {
+    if (ui.studentId) return studentDetailHTML(ui.studentId);
+
+    const chips = [`<button class="chip ${ui.classFilter === "" ? "active" : ""}" data-act="rf" data-v="">Whole school</button>`]
+      .concat(state.classes.map(c =>
+        `<button class="chip ${ui.classFilter === c.id ? "active" : ""}" data-act="rf" data-v="${c.id}">${esc(c.name)}</button>`));
+
+    return `
+    <div class="search-hero">
+      <h1>Find any result</h1>
+      <div class="sub">Search by student name or roll number — or browse class by class.</div>
+      <div class="search-box">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input class="input big" id="searchInput" type="search" placeholder="e.g. Fatima  or  GA-902"
+               value="${esc(ui.search)}" autocomplete="off">
+      </div>
+      <div class="search-hints">Try: <em>Ahmed</em> · <em>GA-805</em> · <em>Class 10 toppers</em></div>
+    </div>
+
+    <div class="chip-row" id="classChips">${chips.join("")}</div>
+    <div id="resultList"></div>`;
+  }
+
+  function resultListHTML() {
+    const q = ui.search.trim().toLowerCase();
+    let list = state.students.slice();
+
+    if (q) {
+      list = list.filter(s =>
+        s.name.toLowerCase().includes(q) ||
+        String(s.roll_no).toLowerCase().includes(q));
+    } else if (ui.classFilter !== "") {
+      list = list.filter(s => s.class_id === ui.classFilter);
+    } else {
+      list = list.sort((a, b) => String(a.roll_no).localeCompare(String(b.roll_no)));
+    }
+
+    if (q || ui.classFilter !== "") {
+      list = list.sort((a, b) => {
+        const pa = studentStats(a.id).pct ?? -1;
+        const pb = studentStats(b.id).pct ?? -1;
+        return pb - pa;
+      });
+    }
+
+    list = list.slice(0, 60);
+
+    if (!state.students.length) {
+      return `<div class="card"><div class="empty">No students yet — add them from the
+        <a href="#/admin">Admin panel</a>.</div></div>`;
+    }
+    if (!list.length) {
+      return `<div class="card"><div class="empty">No students match
+        <strong>${esc(ui.search)}</strong>${ui.classFilter !== "" ? " in " + esc(className(ui.classFilter)) : ""}.</div></div>`;
+    }
+
+    const header = q
+      ? `${list.length} result${list.length > 1 ? "s" : ""} for “${esc(ui.search)}”`
+      : ui.classFilter !== "" ? `${esc(className(ui.classFilter))} — ${list.length} students`
+      : `All students — showing ${list.length}`;
+
+    return `<div class="card">
+      <div class="card-head"><h3>${header}</h3>
+        <span class="card-note">Tap a student for the full marks sheet</span></div>
+      <div class="result-list" style="padding:12px">
+      ${list.map(s => {
+        const st = studentStats(s.id);
+        return `<div class="result-row" data-act="open-student" data-id="${s.id}">
+          <div class="avatar">${initials(s.name)}</div>
+          <div class="result-main">
+            <div class="result-name">${esc(s.name)}</div>
+            <div class="result-meta">${esc(s.roll_no)} · ${esc(className(s.class_id))}</div>
+          </div>
+          <div class="result-score">
+            ${st.pct != null
+              ? `<div class="big pct ${pctCls(st.pct)}">${st.pct}%</div>
+                 <div class="small">${fmt(st.obt)} / ${fmt(st.mx)} marks</div>
+                 <span class="badge ${gradeCls(st.grade)}" style="margin-top:4px">${st.grade}</span>`
+              : `<div class="big" style="color:var(--muted)">—</div><div class="small">no marks</div>`}
+          </div>
+        </div>`;
+      }).join("")}
+      </div>
+    </div>`;
+  }
+
+  function studentDetailHTML(sid) {
+    const s = state.students.find(x => x.id === sid);
+    if (!s) { ui.studentId = null; return pageResults(); }
+    const st = studentStats(s.id);
+    const exams = state.exams;
+    const subjects = classSubjects(s.class_id);
+
+    const rankList = classRanking(s.class_id);
+    const rank = rankList.findIndex(x => x.s.id === s.id) + 1;
+
+    const sheetRows = subjects.map(sj => {
+      let o = 0, mx = 0;
+      const cells = exams.map(ex => {
+        const m = state.marks.find(m => m.student_id === s.id && m.exam_id === ex.id && m.subject_id === sj.id);
+        if (!m) return { empty: true };
+        const v = Number(m.obtained);
+        o += v; mx += Number(ex.max_marks);
+        return { v, max: ex.max_marks, pct: Math.round(1000 * v / ex.max_marks) / 10 };
+      });
+      const pct = mx ? Math.round(1000 * o / mx) / 10 : null;
+      return { name: sj.name, cells, o, mx, pct, grade: gradeOf(pct) };
+    });
+
+    return `
+    <a class="btn-link" href="#/results" data-act="close-student" style="font-size:13.5px">← Back to results</a>
+
+    <div class="card">
+      <div class="card-body">
+        <div class="student-head">
+          <div class="avatar">${initials(s.name)}</div>
+          <div style="flex:1;min-width:200px">
+            <h1 class="student-name">${esc(s.name)}</h1>
+            <div class="student-meta">${esc(s.roll_no)} · ${esc(className(s.class_id))}</div>
+          </div>
+          ${st.pct != null ? `<span class="badge ${gradeCls(st.grade)}" style="font-size:15px;padding:6px 16px">${st.grade}</span>` : ""}
+        </div>
+        <div class="stat-strip">
+          <div class="stat-pill"><div class="k">Overall</div>
+            <div class="v pct ${pctCls(st.pct)}">${st.pct == null ? "—" : st.pct + "%"}</div></div>
+          <div class="stat-pill"><div class="k">Total Marks</div>
+            <div class="v">${fmt(st.obt)} / ${fmt(st.mx)}</div></div>
+          <div class="stat-pill"><div class="k">Class Position</div>
+            <div class="v">${rank ? rank + " / " + rankList.length : "—"}</div></div>
+          <div class="stat-pill"><div class="k">Exams Taken</div>
+            <div class="v">${Object.keys(st.perExam).length}</div></div>
+          <div class="stat-pill"><div class="k">Subjects</div>
+            <div class="v">${subjects.length}</div></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head"><h3>Marks Sheet</h3>
+        <span class="card-note">Obtained / max marks per subject</span></div>
+      <div class="table-wrap">
+        <table class="table">
+          <thead>
+            <tr><th>Subject</th>
+              ${exams.map(e => `<th class="center">${esc(e.name)}</th>`).join("")}
+              <th class="num">Total</th><th class="num">%</th><th>Grade</th></tr>
+          </thead>
+          <tbody>
+            ${sheetRows.map(r => `<tr>
+              <td class="strong">${esc(r.name)}</td>
+              ${r.cells.map(c => c.empty
+                ? `<td class="center" style="color:#c2cbd8">—</td>`
+                : `<td class="center"><span class="pct">${fmt(c.v)}</span>
+                    <span style="color:var(--muted);font-size:12px">/${fmt(c.max)}</span></td>`).join("")}
+              <td class="num strong">${fmt(r.o)}/${fmt(r.mx)}</td>
+              <td class="num pct ${pctCls(r.pct)}">${r.pct == null ? "—" : r.pct + "%"}</td>
+              <td>${r.grade ? `<span class="badge ${gradeCls(r.grade)}">${r.grade}</span>` : "—"}</td>
+            </tr>`).join("")}
+            ${sheetRows.length ? "" : `<tr><td colspan="${exams.length + 4}" class="empty">
+              No subjects assigned to this class yet.</td></tr>`}
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head"><h3>Exam Summary</h3><span class="card-note">Per-exam totals</span></div>
+      <div class="table-wrap">
+        <table class="table">
+          <thead><tr><th>Exam</th><th>Date</th><th class="num">Marks</th>
+            <th class="num">%</th><th>Grade</th></tr></thead>
+          <tbody>
+            ${exams.map(ex => {
+              const pe = st.perExam[ex.id];
+              if (!pe) return "";
+              const pct = pe.mx ? Math.round(1000 * pe.obt / pe.mx) / 10 : null;
+              return `<tr>
+                <td class="strong">${esc(ex.name)}</td>
+                <td>${esc(ex.exam_date || "—")}</td>
+                <td class="num">${fmt(pe.obt)}/${fmt(pe.mx)}</td>
+                <td class="num pct ${pctCls(pct)}">${pct}%</td>
+                <td><span class="badge ${gradeCls(gradeOf(pct))}">${gradeOf(pct)}</span></td>
+              </tr>`;
+            }).join("") || `<tr><td colspan="5" class="empty">No marks recorded yet.</td></tr>`}
+          </tbody>
+        </table>
+      </div>
+    </div>`;
+  }
+
+  function wireResults() {
+    if (ui.studentId) return;
+    const input = $("#searchInput");
+    if (input) {
+      input.focus();
+      const len = input.value.length;
+      try { input.setSelectionRange(len, len); } catch (e) { /* ignore */ }
+    }
+    updateList();
+  }
+
+  function updateList() {
+    const el = $("#resultList");
+    if (el) el.innerHTML = resultListHTML();
+  }
+
+  /* ================= LEADERBOARD ================= */
+  function pageLeaderboard() {
+    const chips = [`<button class="chip ${ui.lbClass === "" ? "active" : ""}" data-act="lb" data-v="">Whole school</button>`]
+      .concat(state.classes.map(c =>
+        `<button class="chip ${ui.lbClass === c.id ? "active" : ""}" data-act="lb" data-v="${c.id}">${esc(c.name)}</button>`));
+
+    const top = topStudents(10, ui.lbClass === "" ? null : ui.lbClass);
+
+    if (!top.length) {
+      return `<div class="page-head"><div><h1>🏆 Leaderboard</h1>
+        <div class="sub">Top 10 students ${ui.lbClass ? "of " + esc(className(ui.lbClass)) : "across the school"}</div></div></div>
+        <div class="chip-row">${chips.join("")}</div>
+        <div class="card"><div class="empty">No marks recorded yet.</div></div>`;
+    }
+
+    const podium = top.slice(0, 3);
+    const rest = top.slice(3);
+    const medalCls = ["m1", "m2", "m3"];
+
+    return `
+    <div class="page-head">
+      <div><h1>🏆 Leaderboard</h1>
+        <div class="sub">Top 10 students ${ui.lbClass ? "of " + esc(className(ui.lbClass)) : "across the school"} · based on overall percentage</div></div>
+      <span class="badge gold">${state.marks.length} marks counted</span>
+    </div>
+
+    <div class="chip-row">${chips.join("")}</div>
+
+    <div class="podium">
+      ${podium.map((x, i) => `
+        <div class="card ${i === 0 ? "first" : ""}">
+          <div class="podium-item ${i === 0 ? "first" : ""}">
+            <div class="medal ${medalCls[i]}">${i + 1}</div>
+            <div style="flex:1">
+              <div class="podium-name">${esc(x.s.name)}</div>
+              <div class="podium-meta">${esc(x.s.roll_no)} · ${esc(className(x.s.class_id))}</div>
+              <div class="podium-score">${x.st.pct}%</div>
+              <div class="podium-grade"><span class="badge ${gradeCls(x.st.grade)}">${x.st.grade}</span>
+                <span style="font-size:12px;color:var(--muted)"> ${fmt(x.st.obt)}/${fmt(x.st.mx)}</span></div>
+              <div class="podium-bar"><i style="width:${Math.min(100, x.st.pct)}%"></i></div>
+            </div>
+          </div>
+        </div>`).join("")}
+      ${podium.length < 3 ? `<div class="card"><div class="empty">—</div></div>`.repeat(3 - podium.length) : ""}
+    </div>
+
+    <div class="card">
+      <div class="card-head"><h3>Full Top 10</h3><span class="card-note">Overall percentage</span></div>
+      <div class="table-wrap"><table class="table">
+        <thead><tr><th class="num" style="width:64px">Rank</th><th>Student</th><th>Class</th>
+          <th class="num">Scored</th><th class="num">Max</th><th class="num">%</th><th>Grade</th></tr></thead>
+        <tbody>
+          ${top.map((x, i) => `<tr class="clickable" data-act="open-student" data-id="${x.s.id}">
+            <td class="num rank-pos ${i < 3 ? "top" : ""}">${i + 1}</td>
+            <td class="strong">${esc(x.s.name)}
+              <div style="font-size:11.5px;color:var(--muted);font-weight:400">${esc(x.s.roll_no)}</div></td>
+            <td>${esc(className(x.s.class_id))}</td>
+            <td class="num">${fmt(x.st.obt)}</td>
+            <td class="num">${fmt(x.st.mx)}</td>
+            <td class="num pct ${pctCls(x.st.pct)}">${x.st.pct}%</td>
+            <td><span class="badge ${gradeCls(x.st.grade)}">${x.st.grade}</span></td>
+          </tr>`).join("")}
+        </tbody>
+      </table></div>
+    </div>`;
+  }
+
+  /* ================= ADMIN (sign-in gate) ================= */
+  function loginPage() {
+    return `
+    <div class="auth-card card">
+      <div class="card-body" style="padding:30px 28px">
+        <div class="auth-head">
+          <img class="auth-logo" src="assets/logo.svg" alt=""
+               onerror="this.style.visibility='hidden'">
+          <h2>Admin Sign In</h2>
+          <div class="sub">Global Academy · Marks Management</div>
+        </div>
+        <div id="authError" class="auth-error" hidden></div>
+        <form id="loginForm" class="auth-stack">
+          <div class="field"><label>Email</label>
+            <input class="input" type="email" name="email" required
+                   autocomplete="username" placeholder="admin@globalacademy.edu"></div>
+          <div class="field"><label>Password</label>
+            <input class="input" type="password" name="password" required
+                   autocomplete="current-password" placeholder="••••••••"></div>
+          <button class="btn navy btn-block" type="submit">Sign In</button>
+        </form>
+        <div class="auth-note">${Auth.isDemo()
+          ? "📁 <strong>Demo mode</strong> — sample data lives only in this browser, so any email &amp; password will work here."
+          : "🔒 Only authorized staff can manage classes, students and marks."}</div>
+        <div style="text-align:center;margin-top:14px">
+          <a href="#/home">← Back to results</a></div>
+      </div>
+    </div>`;
+  }
+
+  async function handleLogin(form) {
+    const email = form.elements.email.value.trim();
+    const pass = form.elements.password.value;
+    const errBox = $("#authError");
+    if (errBox) errBox.hidden = true;
+    if (!email || !pass) {
+      if (errBox) { errBox.textContent = "Email and password are required."; errBox.hidden = false; }
+      return;
+    }
+    try {
+      await Auth.signIn(email, pass);
+      toast("Signed in as " + Auth.email(), "success");
+      route();
+    } catch (e) {
+      if (errBox) { errBox.textContent = e.message; errBox.hidden = false; }
+    }
+  }
+
+  /* Turn an API error into "please sign in again" when it's auth-related */
+  function authFail(e) {
+    if (/jwt|401|403|authoriz|row-level|PGRST/i.test(String(e && e.message))) {
+      Auth.signOut();
+      toast("Session expired — please sign in again", "error");
+      route();
+      return true;
+    }
+    return false;
+  }
+
+  /* ================= ADMIN ================= */
+  function pageAdmin() {
+    const tabs = [
+      ["org", "Classes & Subjects"],
+      ["students", "Students"],
+      ["exams", "Exams"],
+      ["marks", "Marks Entry"],
+      ["import", "Excel Import"]
+    ];
+    let body = "";
+    if (ui.adminTab === "org") body = adminOrg();
+    else if (ui.adminTab === "students") body = adminStudents();
+    else if (ui.adminTab === "exams") body = adminExams();
+    else if (ui.adminTab === "marks") body = adminMarks();
+    else body = adminImport();
+
+    return `
+    <div class="page-head">
+      <div><h1>Admin Panel</h1>
+        <div class="sub">Add classes, subjects, students and marks — manually or from Excel.
+          ${DB.mode === "demo" ? "Changes save to this browser only (demo mode)." : "Changes save live to your database."}</div></div>
+      <div style="display:flex;gap:9px;align-items:center;flex-wrap:wrap">
+        <span class="badge gray">👤 ${esc(Auth.email() || "admin")}</span>
+        <button class="btn btn-ghost btn-sm" data-act="signout">Sign out</button>
+      </div>
+    </div>
+    <div class="tabs">
+      ${tabs.map(([k, label]) =>
+        `<button class="tab ${ui.adminTab === k ? "active" : ""}" data-act="tab" data-v="${k}">${label}</button>`).join("")}
+    </div>
+    ${body}`;
+  }
+
+  /* ---- admin: classes & subjects ---- */
+  function adminOrg() {
+    return `
+    <div class="grid-2">
+      <div class="card">
+        <div class="card-head"><h3>Classes</h3><span class="card-note">${state.classes.length} total</span></div>
+        <div class="card-body">
+          <form id="classForm" class="toolbar" style="margin-bottom:14px">
+            <div class="field"><label>New class name</label>
+              <input class="input" name="name" required placeholder="e.g. Class 11" maxlength="40"></div>
+            <button class="btn" type="submit">Add Class</button>
+          </form>
+        </div>
+        <div class="table-wrap"><table class="table">
+          <thead><tr><th>Class</th><th class="num">Students</th><th class="num">Subjects</th><th></th></tr></thead>
+          <tbody>
+            ${state.classes.map(c => `<tr>
+              <td class="strong">${esc(c.name)}</td>
+              <td class="num">${classStudents(c.id).length}</td>
+              <td class="num">${classSubjects(c.id).length}</td>
+              <td style="text-align:right">
+                <button class="btn-link" data-act="pick-class" data-id="${c.id}">Subjects →</button>
+                <button class="btn-link danger" data-act="del-class" data-id="${c.id}"
+                  onclick="return confirm('Delete ${esc(c.name)} with ALL its students and marks?')">Delete</button>
+              </td></tr>`).join("") ||
+              `<tr><td colspan="4" class="empty">No classes yet — add one above.</td></tr>`}
+          </tbody></table></div>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><h3>Subjects</h3>
+          <span class="card-note">${state.subjects.length} total</span></div>
+        <div class="card-body">
+          ${state.classes.length ? `
+          <form id="subjectForm" class="toolbar" style="margin-bottom:14px">
+            <div class="field"><label>Class</label>
+              <select class="input" name="class_id">
+                ${state.classes.map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join("")}
+              </select></div>
+            <div class="field"><label>Subject name</label>
+              <input class="input" name="name" required placeholder="e.g. Physics" maxlength="50"></div>
+            <button class="btn" type="submit">Add Subject</button>
+          </form>` : `<div class="entry-hint" style="background:var(--gold-soft);border:1px dashed #e6d39a;color:#7a5c0a;border-radius:9px;padding:12px 14px;font-size:13.5px">
+            Add a class first, then you can assign subjects to it.</div>`}
+        </div>
+        <div class="table-wrap"><table class="table">
+          <thead><tr><th>Class</th><th>Subject</th><th></th></tr></thead>
+          <tbody>
+            ${state.subjects.map(sj => `<tr>
+              <td><span class="badge blue">${esc(className(sj.class_id))}</span></td>
+              <td class="strong">${esc(sj.name)}</td>
+              <td style="text-align:right">
+                <button class="btn-link danger" data-act="del-subj" data-id="${sj.id}">Remove</button>
+              </td></tr>`).join("") ||
+              `<tr><td colspan="3" class="empty">No subjects yet.</td></tr>`}
+          </tbody></table></div>
+      </div>
+    </div>`;
+  }
+
+  /* ---- admin: students ---- */
+  function adminStudents() {
+    const rows = state.students
+      .slice()
+      .sort((a, b) => String(a.roll_no).localeCompare(String(b.roll_no)))
+      .slice(0, 200);
+
+    return `
+    <div class="card">
+      <div class="card-head"><h3>Add Student</h3>
+        <span class="card-note">or bulk-add from the Excel Import tab</span></div>
+      <div class="card-body">
+        <form id="studentForm" class="toolbar">
+          <div class="field"><label>Class</label>
+            <select class="input" name="class_id" required>
+              ${state.classes.map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join("") ||
+                `<option value="" disabled selected>Add a class first</option>`}
+            </select></div>
+          <div class="field"><label>Roll no</label>
+            <input class="input" name="roll_no" required placeholder="GA-911" maxlength="30"></div>
+          <div class="field"><label>Full name</label>
+            <input class="input" name="name" required placeholder="Student name" maxlength="80"></div>
+          <button class="btn" type="submit" ${state.classes.length ? "" : "disabled"}>Add Student</button>
+        </form>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head"><h3>All Students</h3>
+        <span class="card-note">${state.students.length} enrolled</span></div>
+      <div class="table-wrap"><table class="table">
+        <thead><tr><th>Roll No</th><th>Name</th><th>Class</th>
+          <th class="num">Overall</th><th>Grade</th><th></th></tr></thead>
+        <tbody>
+          ${rows.map(s => {
+            const st = studentStats(s.id);
+            return `<tr>
+              <td class="strong">${esc(s.roll_no)}</td>
+              <td>${esc(s.name)}</td>
+              <td><span class="badge blue">${esc(className(s.class_id))}</span></td>
+              <td class="num">${st.pct != null ? `<span class="pct ${pctCls(st.pct)}">${st.pct}%</span>` : "—"}</td>
+              <td>${st.grade ? `<span class="badge ${gradeCls(st.grade)}">${st.grade}</span>` : "—"}</td>
+              <td style="text-align:right">
+                <button class="btn-link" data-act="open-student" data-id="${s.id}">View</button>
+                <button class="btn-link danger" data-act="del-student" data-id="${s.id}"
+                  onclick="return confirm('Delete ${esc(s.name)} and all their marks?')">Delete</button>
+              </td></tr>`;
+          }).join("") || `<tr><td colspan="6" class="empty">No students yet.</td></tr>`}
+        </tbody></table></div>
+      ${state.students.length > 200 ? `<div class="save-bar"><span class="note">Showing first 200 students. Use search on the Results page for the rest.</span></div>` : ""}
+    </div>`;
+  }
+
+  /* ---- admin: exams ---- */
+  function adminExams() {
+    return `
+    <div class="card">
+      <div class="card-head"><h3>Add Exam</h3>
+        <span class="card-note">Max marks apply to every subject</span></div>
+      <div class="card-body">
+        <form id="examForm" class="toolbar">
+          <div class="field"><label>Exam name</label>
+            <input class="input" name="name" required placeholder="e.g. Quiz 2" maxlength="50"></div>
+          <div class="field"><label>Max marks / subject</label>
+            <input class="input" name="max_marks" type="number" min="1" max="500" step="0.5"
+                   required placeholder="50" style="min-width:130px"></div>
+          <div class="field"><label>Date (optional)</label>
+            <input class="input" name="exam_date" type="date" style="min-width:150px"></div>
+          <button class="btn" type="submit">Add Exam</button>
+        </form>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head"><h3>Exam Register</h3><span class="card-note">${state.exams.length} exams</span></div>
+      <div class="table-wrap"><table class="table">
+        <thead><tr><th>Exam</th><th>Date</th><th class="num">Max</th>
+          <th class="num">Entries</th><th class="num">Average</th><th></th></tr></thead>
+        <tbody>
+          ${state.exams.map(ex => {
+            const ms = state.marks.filter(m => m.exam_id === ex.id);
+            let o = 0;
+            ms.forEach(m => o += Number(m.obtained));
+            const mx = ms.length * Number(ex.max_marks);
+            const avg = mx ? Math.round(1000 * o / mx) / 10 : null;
+            return `<tr>
+              <td class="strong">${esc(ex.name)}</td>
+              <td>${esc(ex.exam_date || "—")}</td>
+              <td class="num">${fmt(ex.max_marks)}</td>
+              <td class="num">${ms.length}</td>
+              <td class="num">${avg != null ? `<span class="pct ${pctCls(avg)}">${avg}%</span>` : "—"}</td>
+              <td style="text-align:right">
+                <button class="btn-link" data-act="goto-entry" data-id="${ex.id}">Enter marks</button>
+                <button class="btn-link danger" data-act="del-exam" data-id="${ex.id}"
+                  onclick="return confirm('Delete ${esc(ex.name)} and all its marks?')">Delete</button>
+              </td></tr>`;
+          }).join("") || `<tr><td colspan="6" class="empty">No exams yet — add one above.</td></tr>`}
+        </tbody></table></div>
+    </div>`;
+  }
+
+  /* ---- admin: marks entry grid ---- */
+  function adminMarks() {
+    if (!state.exams.length || !state.classes.length) {
+      return `<div class="card"><div class="empty">Add at least one class and one exam first
+        (see the Classes &amp; Subjects and Exams tabs).</div></div>`;
+    }
+    if (!ui.entryExam) ui.entryExam = state.exams[0].id;
+    if (!ui.entryClass) ui.entryClass = state.classes[0].id;
+
+    const exam = state.exams.find(e => e.id === ui.entryExam) || state.exams[0];
+    const cid = ui.entryClass;
+    const subjects = classSubjects(cid);
+    const studs = classStudents(cid);
+    const existing = new Map();
+    state.marks.forEach(m => {
+      if (m.exam_id === exam.id) existing.set(m.student_id + "|" + m.subject_id, m.obtained);
+    });
+
+    if (!studs.length || !subjects.length) {
+      return marksSelectsHTML(exam, cid) +
+        `<div class="card"><div class="empty">${!studs.length
+          ? "No students in this class — add them first."
+          : "No subjects in this class — add them first."}</div></div>`;
+    }
+
+    return marksSelectsHTML(exam, cid) + `
+    <div class="card">
+      <div class="card-head"><h3>${esc(exam.name)} — ${esc(className(cid))}</h3>
+        <span class="card-note">Max ${fmt(exam.max_marks)} per subject · ${studs.length} students · leave empty to clear</span></div>
+      <form id="marksForm">
+        <input type="hidden" name="exam_id" value="${exam.id}">
+        <input type="hidden" name="class_id" value="${cid}">
+        <div class="table-wrap">
+          <table class="table entry-table">
+            <thead><tr><th>Roll</th><th>Student</th>
+              ${subjects.map(sj => `<th>${esc(sj.name)}</th>`).join("")}
+              <th>Total</th><th>%</th></tr></thead>
+            <tbody>
+              ${studs.map(s => `<tr data-row>
+                <td class="strong" style="white-space:nowrap">${esc(s.roll_no)}</td>
+                <td style="white-space:nowrap">${esc(s.name)}</td>
+                ${subjects.map(sj => `<td class="center">
+                  <input class="mark-input" type="number" min="0" max="${exam.max_marks}" step="0.5"
+                    data-sid="${s.id}" data-subj="${sj.id}"
+                    value="${existing.has(s.id + "|" + sj.id) ? fmt(existing.get(s.id + "|" + sj.id)) : ""}">
+                </td>`).join("")}
+                <td class="row-total" data-total>—</td>
+                <td class="row-total" data-pct style="color:var(--muted)">—</td>
+              </tr>`).join("")}
+            </tbody>
+          </table>
+        </div>
+        <div class="save-bar">
+          <span class="note">Cells are validated against 0–${fmt(exam.max_marks)} before saving.</span>
+          <button class="btn gold" type="submit">Save All Marks</button>
+        </div>
+      </form>
+    </div>`;
+  }
+
+  function marksSelectsHTML(exam, cid) {
+    return `<div class="card"><div class="card-body">
+      <div class="toolbar">
+        <div class="field"><label>Exam</label>
+          <select class="input" data-change="entry-exam">
+            ${state.exams.map(e => `<option value="${e.id}" ${e.id === exam.id ? "selected" : ""}>
+              ${esc(e.name)} (max ${fmt(e.max_marks)})</option>`).join("")}
+          </select></div>
+        <div class="field"><label>Class</label>
+          <select class="input" data-change="entry-class">
+            ${state.classes.map(c => `<option value="${c.id}" ${c.id === cid ? "selected" : ""}>${esc(c.name)}</option>`).join("")}
+          </select></div>
+      </div>
+    </div></div>`;
+  }
+
+  function wireMarksGrid() {
+    const form = $("#marksForm");
+    if (!form) return;
+    const maxPer = Number((state.exams.find(e => e.id === ui.entryExam) || {}).max_marks) || 100;
+    const nSubj = $$(".mark-input:first-of-type", form).length ||
+      form.querySelectorAll("thead th").length - 4;
+    const rows = $$("tr[data-row]", form);
+    const subjCount = Math.max(0, form.querySelectorAll("thead th").length - 4);
+
+    function recalc(row) {
+      let total = 0, filled = false;
+      $$(".mark-input", row).forEach(inp => {
+        const v = parseFloat(inp.value);
+        if (!isNaN(v)) { total += v; filled = true; }
+      });
+      const t = row.querySelector("[data-total]");
+      const p = row.querySelector("[data-pct]");
+      if (!filled) { t.textContent = "—"; p.textContent = "—"; p.style.color = "var(--muted)"; return; }
+      const maxT = maxPer * subjCount;
+      const pct = maxT ? Math.round(total / maxT * 1000) / 10 : 0;
+      t.textContent = fmt(total) + "/" + fmt(maxT);
+      p.textContent = pct + "%";
+      p.style.color = pct >= 50 ? "var(--green)" : "var(--red)";
+    }
+
+    rows.forEach(row => {
+      $$(".mark-input", row).forEach(inp => {
+        inp.addEventListener("input", () => {
+          const max = Number(inp.getAttribute("max"));
+          const v = parseFloat(inp.value);
+          inp.style.borderColor = (!isNaN(v) && (v < 0 || v > max)) ? "var(--red)" : "";
+          recalc(row);
+        });
+      });
+      recalc(row);
+    });
+  }
+
+  async function saveMarks(form) {
+    const examId = Number(form.elements.exam_id.value);
+    const cid = Number(form.elements.class_id.value);
+    const exam = state.exams.find(e => e.id === examId);
+    const max = Number(exam.max_marks);
+    const rows = [];
+    const errors = [];
+
+    $$(".mark-input", form).forEach(inp => {
+      const raw = inp.value.trim();
+      if (raw === "") return;
+      const v = Number(raw);
+      if (isNaN(v) || v < 0 || v > max) {
+        errors.push(`${inp.dataset.subj}: ${raw}`);
+        return;
+      }
+      rows.push({
+        student_id: Number(inp.dataset.sid),
+        exam_id: examId,
+        subject_id: Number(inp.dataset.subj),
+        obtained: v
+      });
+    });
+
+    if (errors.length) {
+      toast("Invalid marks: " + errors.slice(0, 3).join(", ") + (errors.length > 3 ? "…" : ""), "error");
+      return;
+    }
+
+    const studentIds = classStudents(cid).map(s => s.id);
+    try {
+      await DB.replaceMarks(examId, studentIds, rows);
+      await loadAll();
+      toast(`Saved ${rows.length} marks for ${exam.name}`, "success");
+      route();
+    } catch (e) {
+      toast("Save failed: " + e.message, "error");
+    }
+  }
+
+  /* ---- admin: Excel / CSV import ---- */
+  function adminImport() {
+    const mode = ui.importMode;
+    const p = ui.preview;
+
+    const classOpts = state.classes.map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join("");
+    const examOpts = state.exams.map(e => `<option value="${e.id}">${esc(e.name)} (max ${fmt(e.max_marks)})</option>`).join("");
+
+    return `
+    <div class="tabs" style="margin-bottom:14px">
+      <button class="tab ${mode === "marks" ? "active" : ""}" data-act="imode" data-v="marks">📊 Marks sheet</button>
+      <button class="tab ${mode === "roster" ? "active" : ""}" data-act="imode" data-v="roster">👥 Student roster</button>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h3>${mode === "marks" ? "Import Marks from Excel / CSV" : "Import Student Roster from Excel / CSV"}</h3>
+        <button class="btn btn-ghost btn-sm" data-act="template">⬇ Download template</button>
+      </div>
+      <div class="card-body">
+        <div class="toolbar" style="margin-bottom:14px">
+          <div class="field"><label>Class</label>
+            <select class="input" id="impClass">${classOpts || `<option value="">Add a class first</option>`}</select></div>
+          ${mode === "marks" ? `<div class="field"><label>Exam</label>
+            <select class="input" id="impExam">${examOpts || `<option value="">Add an exam first</option>`}</select></div>` : ""}
+        </div>
+
+        <div class="drop-zone" id="dropZone">
+          <div style="font-size:26px;margin-bottom:6px">📄</div>
+          <div><strong>Drop your file here</strong> or
+            <label style="color:var(--blue);font-weight:700;cursor:pointer">
+              browse…<input type="file" id="fileInput" accept=".xlsx,.xls,.csv" hidden></label></div>
+          <div class="dz-note">
+            ${mode === "marks"
+              ? "Columns: <strong>Roll No, Name, then one column per subject</strong> of the selected class. One row per student."
+              : "Columns: <strong>Roll No, Name</strong>. One row per student. Existing rolls are updated."}
+            &nbsp;·&nbsp; .xlsx, .xls or .csv
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div id="previewBox">${p ? previewHTML(p) : ""}</div>`;
+  }
+
+  function previewHTML(p) {
+    if (p.kind === "error") {
+      return `<div class="card"><div class="card-body">
+        <div class="preview-note err">❌ ${esc(p.message)}</div>
+        <button class="btn btn-ghost" data-act="cancel-import">Try another file</button>
+      </div></div>`;
+    }
+
+    const sample = p.rows.slice(0, 25);
+    return `
+    <div class="card">
+      <div class="card-head"><h3>Preview — ${p.rows.length} row${p.rows.length > 1 ? "s" : ""} found</h3>
+        <span class="card-note">${esc(p.fileName)}</span></div>
+      <div class="card-body">
+        ${p.notes.length ? `<div class="preview-note">${p.notes.map(esc).join("<br>")}</div>` : ""}
+        ${p.errors.length ? `<div class="preview-note err">${p.errors.slice(0, 6).map(esc).join("<br>")}${p.errors.length > 6 ? `<br>…and ${p.errors.length - 6} more` : ""}</div>` : ""}
+      </div>
+      <div class="table-wrap"><table class="table">
+        <thead><tr><th>Roll No</th><th>Name</th>
+          ${p.subjectNames.map(n => `<th class="num">${esc(n)}</th>`).join("")}
+          <th>Status</th></tr></thead>
+        <tbody>
+          ${sample.map(r => `<tr>
+            <td class="strong">${esc(r.roll)}</td>
+            <td>${esc(r.name || "—")}</td>
+            ${p.subjectNames.map((n, i) => {
+              const sid = p.subjectIds[i];
+              const v = r.cells[sid];
+              return `<td class="num">${v === undefined ? `<span style="color:#c2cbd8">—</span>` : fmt(v)}</td>`;
+            }).join("")}
+            <td>${r.isNew
+              ? `<span class="badge gold">new student</span>`
+              : r.issue
+                ? `<span class="badge grade-f">${esc(r.issue)}</span>`
+                : `<span class="badge green">ok</span>`}</td>
+          </tr>`).join("")}
+        </tbody>
+      </table></div>
+      <div class="save-bar">
+        <span class="note">${p.newStudents} new student${p.newStudents === 1 ? "" : "s"} ·
+          ${p.validCells} mark${p.validCells === 1 ? "" : "s"} to import${p.skipped ? ` · ${p.skipped} skipped` : ""}</span>
+        <div style="display:flex;gap:9px">
+          <button class="btn btn-ghost" data-act="cancel-import">Cancel</button>
+          <button class="btn gold" data-act="confirm-import"
+            ${(!p.rows.length || (!p.validCells && !p.newStudents)) ? "disabled" : ""}>
+            Import ${p.kind === "marks" ? p.validCells + " marks" : p.rows.length + " students"}</button>
+        </div>
+      </div>
+    </div>`;
+  }
+
+  /* ---- CSV helpers ---- */
+  function detectDelim(line) {
+    const c = (line.match(/,/g) || []).length;
+    const s = (line.match(/;/g) || []).length;
+    const t = (line.match(/\t/g) || []).length;
+    if (t > c && t > s) return "\t";
+    return s > c ? ";" : ",";
+  }
+
+  function parseCSV(text) {
+    text = text.replace(/^\uFEFF/, "");
+    const delim = detectDelim(text.split(/\r?\n/)[0] || "");
+    const rows = [];
+    let row = [], cell = "", inQ = false;
+    for (let i = 0; i < text.length; i++) {
+      const ch = text[i];
+      if (inQ) {
+        if (ch === '"') {
+          if (text[i + 1] === '"') { cell += '"'; i++; }
+          else inQ = false;
+        } else cell += ch;
+      } else if (ch === '"') inQ = true;
+      else if (ch === delim) { row.push(cell); cell = ""; }
+      else if (ch === "\n") { row.push(cell); rows.push(row); row = []; cell = ""; }
+      else if (ch === "\r") { /* skip */ }
+      else cell += ch;
+    }
+    if (cell !== "" || row.length) { row.push(cell); rows.push(row); }
+    return rows.filter(r => r.some(c => String(c).trim() !== ""));
+  }
+
+  function csvEscape(v) {
+    const s = String(v ?? "");
+    return /[",;\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+  }
+
+  function downloadCSV(fileName, rows) {
+    const csv = rows.map(r => r.map(csvEscape).join(",")).join("\r\n");
+    const blob = new Blob(["\uFEFF" + csv], { type: "text/csv;charset=utf-8" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = fileName;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+  }
+
+  function loadSheetJS() {
+    if (window.XLSX) return Promise.resolve();
+    return new Promise((resolve, reject) => {
+      const s = document.createElement("script");
+      s.src = "https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js";
+      s.onload = resolve;
+      s.onerror = () => reject(new Error("Could not load the Excel parser (offline?). " +
+        "Please export your sheet as .csv and upload that instead."));
+      document.head.appendChild(s);
+      setTimeout(() => reject(new Error("Excel parser load timed out — please use .csv")), 12000);
+    });
+  }
+
+  async function readFile(file) {
+    const name = file.name.toLowerCase();
+    if (name.endsWith(".csv")) {
+      return parseCSV(await file.text());
+    }
+    await loadSheetJS();
+    const buf = await file.arrayBuffer();
+    const wb = XLSX.read(buf, { type: "array" });
+    const sheet = wb.Sheets[wb.SheetNames[0]];
+    return XLSX.utils.sheet_to_json(sheet, { header: 1, raw: true, defval: "" });
+  }
+
+  const norm = v => String(v ?? "").trim().toLowerCase().replace(/[._-]+/g, " ").replace(/\s+/g, " ");
+  const ROLL_HEADERS = ["roll no", "roll number", "roll", "rollno", "student roll", "roll #"];
+  const NAME_HEADERS = ["name", "student name", "student", "full name"];
+
+  function buildImportPreview(file, rows) {
+    const kind = ui.importMode;
+    const cid = Number($("#impClass").value);
+    const cls = state.classes.find(c => c.id === cid);
+    if (!cls) return { kind: "error", message: "Select a class first." };
+
+    const subjects = classSubjects(cid);
+    const exam = kind === "marks"
+      ? state.exams.find(e => e.id === Number(($("#impExam") || {}).value))
+      : null;
+    if (kind === "marks" && !exam) return { kind: "error", message: "Select an exam first." };
+
+    if (!rows.length) return { kind: "error", message: "The file appears to be empty." };
+    if (rows.length < 2) return { kind: "error", message: "No data rows found (header row required)." };
+
+    const header = rows[0].map(h => norm(h));
+    let rollIdx = header.findIndex(h => ROLL_HEADERS.includes(h));
+    if (rollIdx === -1) rollIdx = header.findIndex(h => h.includes("roll"));
+    let nameIdx = header.findIndex(h => NAME_HEADERS.includes(h));
+    if (nameIdx === -1) nameIdx = header.findIndex(h => h.includes("name"));
+
+    if (rollIdx === -1 && nameIdx === -1) {
+      return { kind: "error", message: 'Could not find a "Roll No" or "Name" column in the header row.' };
+    }
+
+    // map subject columns
+    const subjectIds = [], subjectNames = [], colToSubj = [];
+    const unknownCols = [];
+    header.forEach((h, i) => {
+      if (i === rollIdx || i === nameIdx || !h) return;
+      const match = subjects.find(sj => norm(sj.name) === h);
+      if (match) {
+        subjectIds.push(match.id); subjectNames.push(match.name); colToSubj[i] = match.id;
+      } else if (kind === "marks") unknownCols.push(rows[0][i]);
+    });
+
+    if (kind === "marks" && !subjectIds.length) {
+      return {
+        kind: "error",
+        message: "No subject columns matched. This class has: " +
+          subjects.map(s => s.name).join(", ") + ". Column headers must match exactly."
+      };
+    }
+
+    const max = exam ? Number(exam.max_marks) : 0;
+    const notes = [];
+    if (unknownCols.length) notes.push("Ignored unknown columns: " + unknownCols.join(", "));
+    if (kind === "marks" && subjects.length > subjectIds.length) {
+      const missing = subjects.filter(s => !subjectIds.includes(s.id)).map(s => s.name);
+      notes.push("Subjects not in file (existing marks kept): " + missing.join(", "));
+    }
+
+    const existingByRoll = new Map(
+      classStudents(cid).map(s => [String(s.roll_no).trim().toLowerCase(), s]));
+
+    const out = [];
+    const errors = [];
+    let newStudents = 0, validCells = 0, skipped = 0;
+
+    rows.slice(1).forEach((r, ri) => {
+      const roll = String(r[rollIdx] ?? "").trim();
+      const name = nameIdx >= 0 ? String(r[nameIdx] ?? "").trim() : "";
+      if (!roll && !name) return;
+
+      let st = roll ? existingByRoll.get(roll.toLowerCase()) : null;
+      const isNew = !st;
+      if (isNew) newStudents++;
+      let issue = "";
+      if (!roll && kind === "marks") { issue = "no roll no"; skipped++; }
+
+      const cells = {};
+      if (kind === "marks" && !issue) {
+        colToSubj.forEach((subjId, ci) => {
+          const raw = r[ci];
+          if (raw === undefined || raw === null || String(raw).trim() === "") return;
+          const v = Number(String(raw).trim().replace(/[^\d.\-]/g, ""));
+          if (isNaN(v)) { errors.push(`Row ${ri + 2}: “${raw}” is not a number`); skipped++; return; }
+          if (v < 0 || v > max) {
+            errors.push(`Row ${ri + 2}: ${v} out of range 0–${max}`); skipped++; return;
+          }
+          cells[subjId] = v; validCells++;
+        });
+      }
+
+      if (roll && !isNew && !name && kind === "roster") issue = "no name";
+
+      out.push({ roll: roll || "—", name, isNew, issue, cells });
+    });
+
+    if (!out.length) return { kind: "error", message: "No student rows found in the file." };
+
+    return {
+      kind: "preview", importKind: kind, fileName: file.name,
+      classId: cid, examId: exam ? exam.id : null,
+      subjectIds, subjectNames, rows: out, notes, errors,
+      newStudents, validCells, skipped
+    };
+  }
+
+  async function confirmImport() {
+    const p = ui.preview;
+    if (!p || p.kind !== "preview") return;
+    try {
+      // 1) create / update students
+      const newRows = p.rows
+        .filter(r => r.roll !== "—" && (p.importKind === "roster" || r.isNew))
+        .map(r => ({ class_id: p.classId, roll_no: r.roll, name: r.name || r.roll }));
+      // for marks import, only rows flagged new get created (they need a name)
+      const toUpsert = p.importKind === "roster"
+        ? p.rows.filter(r => r.roll !== "—").map(r => ({ class_id: p.classId, roll_no: r.roll, name: r.name || r.roll }))
+        : p.rows.filter(r => r.isNew && r.roll !== "—" && r.name)
+            .map(r => ({ class_id: p.classId, roll_no: r.roll, name: r.name }));
+
+      if (toUpsert.length) {
+        await DB.upsert("students", toUpsert, "class_id,roll_no");
+        await loadAll();
+      }
+
+      // 2) import marks
+      let markCount = 0;
+      if (p.importKind === "marks") {
+        const byRoll = new Map(classStudents(p.classId).map(s => [String(s.roll_no).toLowerCase(), s]));
+        const markRows = [];
+        p.rows.forEach(r => {
+          const st = byRoll.get(r.roll.toLowerCase());
+          if (!st) return;
+          Object.entries(r.cells).forEach(([subjId, v]) => {
+            markRows.push({
+              student_id: st.id, exam_id: p.examId,
+              subject_id: Number(subjId), obtained: v
+            });
+          });
+        });
+        if (markRows.length) {
+          await DB.upsert("marks", markRows, "student_id,exam_id,subject_id");
+          markCount = markRows.length;
+        }
+      }
+
+      await loadAll();
+      ui.preview = null;
+      toast(p.importKind === "marks"
+        ? `Imported ${markCount} marks${toUpsert.length ? ` + ${toUpsert.length} new students` : ""}`
+        : `Imported ${toUpsert.length} students`, "success");
+      route();
+    } catch (e) {
+      if (authFail(e)) return;
+      toast("Import failed: " + e.message, "error");
+    }
+  }
+
+  function downloadTemplate() {
+    const cid = Number(($("#impClass") || {}).value);
+    const cls = state.classes.find(c => c.id === cid);
+    if (!cls) { toast("Select a class first", "error"); return; }
+
+    if (ui.importMode === "roster") {
+      downloadCSV(`roster_${cls.name.replace(/\s+/g, "_")}.csv`, [
+        ["Roll No", "Name"],
+        ...classStudents(cid).map(s => [s.roll_no, s.name])
+      ]);
+      return;
+    }
+
+    const exam = state.exams.find(e => e.id === Number(($("#impExam") || {}).value));
+    if (!exam) { toast("Select an exam first", "error"); return; }
+    const subjects = classSubjects(cid);
+    const existing = new Map();
+    state.marks.forEach(m => {
+      if (m.exam_id === exam.id) existing.set(m.student_id + "|" + m.subject_id, m.obtained);
+    });
+
+    downloadCSV(`marks_${cls.name.replace(/\s+/g, "_")}_${exam.name.replace(/\s+/g, "_")}.csv`, [
+      ["Roll No", "Name", ...subjects.map(s => s.name)],
+      ...classStudents(cid).map(s => [
+        s.roll_no, s.name,
+        ...subjects.map(sub => {
+          const v = existing.get(s.id + "|" + sub.id);
+          return v === undefined ? "" : fmt(v);
+        })
+      ])
+    ]);
+  }
+
+  /* ================= router ================= */
+  function route() {
+    const hash = (location.hash || "#/home").replace(/^#\/?/, "");
+    const page = (hash.split("/")[0] || "home").split("?")[0];
+    $$(".nav a").forEach(a => a.classList.toggle("active", a.dataset.route === page));
+    $("#mainNav").classList.remove("open");
+
+    const view = $("#view");
+    if (!state.ready) return;
+
+    if (page === "results") {
+      view.innerHTML = pageResults();
+      wireResults();
+    } else if (page === "leaderboard") {
+      view.innerHTML = pageLeaderboard();
+    } else if (page === "admin") {
+      if (!Auth.isSignedIn()) {
+        view.innerHTML = loginPage();
+      } else {
+        view.innerHTML = pageAdmin();
+        wireMarksGrid();
+      }
+    } else {
+      view.innerHTML = pageHome();
+      wireHome();
+    }
+    window.scrollTo({ top: 0 });
+  }
+
+  async function refresh() {
+    await loadAll();
+    route();
+  }
+
+  /* ================= events ================= */
+  document.addEventListener("click", async (ev) => {
+    const toggle = ev.target.closest("#navToggle");
+    if (toggle) { $("#mainNav").classList.toggle("open"); return; }
+
+    const el = ev.target.closest("[data-act]");
+    if (!el) return;
+    const act = el.dataset.act;
+    const id = Number(el.dataset.id);
+    const v = el.dataset.v;
+
+    if (act === "open-student") {
+      ev.preventDefault();
+      ui.studentId = id;
+      location.hash = "#/results";
+      route();
+      return;
+    }
+    if (act === "close-student") {
+      ev.preventDefault();
+      ui.studentId = null;
+      updateListKeepShell();
+      return;
+    }
+    if (act === "rf") { ui.classFilter = v === "" ? "" : Number(v); ui.search = ""; route(); return; }
+    if (act === "lb") { ui.lbClass = v === "" ? "" : Number(v); route(); return; }
+    if (act === "tab") { ui.adminTab = v; ui.preview = null; route(); return; }
+    if (act === "imode") { ui.importMode = v; ui.preview = null; route(); return; }
+    if (act === "template") { downloadTemplate(); return; }
+    if (act === "cancel-import") { ui.preview = null; route(); return; }
+    if (act === "confirm-import") { await confirmImport(); return; }
+    if (act === "goto-entry") { ui.entryExam = id; ui.adminTab = "marks"; route(); return; }
+    if (act === "pick-class") { ui.adminTab = "org"; route(); return; }
+    if (act === "signout") {
+      await Auth.signOut();
+      toast("Signed out", "success");
+      route();
+      return;
+    }
+
+    try {
+      if (act === "del-class") { await DB.removeById("classes", id); toast("Class deleted", "success"); }
+      else if (act === "del-subj") { await DB.removeById("subjects", id); toast("Subject removed", "success"); }
+      else if (act === "del-student") { await DB.removeById("students", id); toast("Student deleted", "success"); }
+      else if (act === "del-exam") { await DB.removeById("exams", id); toast("Exam deleted", "success"); }
+      else return;
+      await refresh();
+    } catch (e) {
+      if (authFail(e)) return;
+      toast("Delete failed: " + e.message, "error");
+    }
+  });
+
+  function updateListKeepShell() {
+    ui.studentId = null;
+    route();
+  }
+
+  document.addEventListener("submit", async (ev) => {
+    const form = ev.target;
+    ev.preventDefault();
+    if (form.id === "loginForm") { await handleLogin(form); return; }
+    try {
+      if (form.id === "classForm") {
+        const name = form.elements.name.value.trim();
+        if (!name) return;
+        if (state.classes.some(c => c.name.toLowerCase() === name.toLowerCase())) {
+          toast("That class already exists", "error"); return;
+        }
+        await DB.insert("classes", { name });
+        toast(`Class “${name}” added`, "success");
+      } else if (form.id === "subjectForm") {
+        const cid = Number(form.elements.class_id.value);
+        const name = form.elements.name.value.trim();
+        if (!name) return;
+        if (state.subjects.some(s => s.class_id === cid && s.name.toLowerCase() === name.toLowerCase())) {
+          toast("That subject already exists in this class", "error"); return;
+        }
+        await DB.insert("subjects", { class_id: cid, name });
+        toast(`Subject “${name}” added`, "success");
+      } else if (form.id === "studentForm") {
+        const cid = Number(form.elements.class_id.value);
+        const roll = form.elements.roll_no.value.trim();
+        const name = form.elements.name.value.trim();
+        if (!roll || !name) return;
+        if (state.students.some(s => s.class_id === cid && s.roll_no.toLowerCase() === roll.toLowerCase())) {
+          toast("Roll number already exists in this class", "error"); return;
+        }
+        await DB.insert("students", { class_id: cid, roll_no: roll, name });
+        toast(`${name} added`, "success");
+      } else if (form.id === "examForm") {
+        const name = form.elements.name.value.trim();
+        const max = Number(form.elements.max_marks.value);
+        const dt = form.elements.exam_date.value || "";
+        if (!name || !(max > 0)) return;
+        await DB.insert("exams", { name, max_marks: max, exam_date: dt });
+        toast(`Exam “${name}” added`, "success");
+      } else if (form.id === "marksForm") {
+        await saveMarks(form);
+        return;
+      } else return;
+      await refresh();
+    } catch (e) {
+      if (authFail(e)) return;
+      toast("Failed: " + e.message, "error");
+    }
+  });
+
+  document.addEventListener("change", async (ev) => {
+    const el = ev.target.closest("[data-change]");
+    if (el) {
+      if (el.dataset.change === "entry-exam") ui.entryExam = Number(el.value);
+      if (el.dataset.change === "entry-class") ui.entryClass = Number(el.value);
+      route();
+      return;
+    }
+    if (ev.target.id === "fileInput" && ev.target.files.length) {
+      await handleFile(ev.target.files[0]);
+      ev.target.value = "";
+    }
+  });
+
+  document.addEventListener("input", (ev) => {
+    if (ev.target.id === "searchInput") {
+      ui.search = ev.target.value;
+      updateList();
+    }
+  });
+
+  async function handleFile(file) {
+    try {
+      const rows = await readFile(file);
+      ui.preview = buildImportPreview(file, rows);
+      route();
+      const box = $("#previewBox");
+      if (box) box.scrollIntoView({ behavior: "smooth", block: "start" });
+    } catch (e) {
+      ui.preview = { kind: "error", message: e.message };
+      route();
+    }
+  }
+
+  // drag & drop (delegated so it survives re-renders)
+  document.addEventListener("dragover", ev => {
+    const dz = ev.target.closest("#dropZone");
+    if (dz) { ev.preventDefault(); dz.classList.add("dragover"); }
+  });
+  document.addEventListener("dragleave", ev => {
+    const dz = ev.target.closest("#dropZone");
+    if (dz) dz.classList.remove("dragover");
+  });
+  document.addEventListener("drop", async ev => {
+    const dz = ev.target.closest("#dropZone");
+    if (!dz) return;
+    ev.preventDefault();
+    dz.classList.remove("dragover");
+    const f = ev.dataTransfer.files && ev.dataTransfer.files[0];
+    if (f) await handleFile(f);
+  });
+
+  /* ================= boot ================= */
+  async function boot() {
+    await Auth.init();          // restore admin session (refresh if stale)
+    renderBanner();
+    const res = await DB.init();
+    renderBanner();
+    try {
+      await loadAll();
+    } catch (e) {
+      $("#view").innerHTML = `<div class="card"><div class="empty">
+        <strong>Could not load data.</strong><br>${esc(e.message)}</div></div>`;
+      return;
+    }
+    window.addEventListener("hashchange", route);
+    route();
+  }
+
+  boot();
+})();

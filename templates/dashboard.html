@@ -1,0 +1,132 @@
+{% extends 'base.html' %}
+{% block title %}Dashboard{% endblock %}
+{% block heading %}Dashboard{% endblock %}
+{% block subheading %}Institutional marks performance at a glance{% endblock %}
+
+{% block content %}
+<div class="kpi-grid">
+  <div class="kpi kpi-navy">
+    <div class="kpi-label">Total Students</div>
+    <div class="kpi-value">{{ stats.students }}</div>
+    <div class="kpi-note">{{ stats.classes }} classes · {{ stats.sections }} sections</div>
+  </div>
+  <div class="kpi kpi-purple">
+    <div class="kpi-label">Exams Recorded</div>
+    <div class="kpi-value">{{ stats.exams }}</div>
+    <div class="kpi-note">{{ stats.entries }} mark entries</div>
+  </div>
+  <div class="kpi">
+    <div class="kpi-label">Overall Average</div>
+    <div class="kpi-value">{{ stats.overall_avg }}%</div>
+    <div class="kpi-note">Across all subjects &amp; exams</div>
+  </div>
+  <div class="kpi kpi-green">
+    <div class="kpi-label">Pass Rate</div>
+    <div class="kpi-value">{{ stats.pass_rate }}%</div>
+    <div class="kpi-note"><strong>{{ stats.passed }}</strong> of {{ stats.students }} students at ≥ 50%</div>
+  </div>
+  <div class="kpi kpi-amber">
+    <div class="kpi-label">Top Score</div>
+    <div class="kpi-value">{{ stats.top_pct }}%</div>
+    <div class="kpi-note">{{ stats.top_name }}</div>
+  </div>
+</div>
+
+<div class="grid-2">
+  <div class="card">
+    <div class="card-head">
+      <h3>Grade Distribution</h3>
+      <span class="card-note">Students by overall grade</span>
+    </div>
+    <div class="chart" id="chart-grades"></div>
+  </div>
+  <div class="card">
+    <div class="card-head">
+      <h3>Exam-wise Average</h3>
+      <span class="card-note">Institution average % per exam</span>
+    </div>
+    <div class="chart" id="chart-exams"></div>
+  </div>
+</div>
+
+<div class="grid-2">
+  <div class="card">
+    <div class="card-head">
+      <h3>Subject-wise Average</h3>
+      <span class="card-note">Average % across all exams</span>
+    </div>
+    <div class="chart" id="chart-subjects"></div>
+  </div>
+  <div class="card">
+    <div class="card-head">
+      <h3>Top Performers</h3>
+      <span class="card-note">Ranked by overall percentage</span>
+    </div>
+    <ul class="performers">
+      {% for t in toppers %}
+      <li>
+        <div class="rank r{{ loop.index if loop.index <= 3 else '' }}">{{ loop.index }}</div>
+        <div class="performer-info">
+          <div class="performer-name">{{ t.name }}</div>
+          <div class="performer-meta">{{ t.roll_no }} · {{ t.class }}–{{ t.section }}</div>
+        </div>
+        <div>
+          <div class="performer-score">{{ t.pct }}%</div>
+        </div>
+        <span class="badge grade-{{ t.grade|lower|replace('+','p') }}">{{ t.grade }}</span>
+      </li>
+      {% else %}
+      <li><div class="empty">No marks recorded yet.</div></li>
+      {% endfor %}
+    </ul>
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-head">
+    <h3>Recent Mark Entries</h3>
+    <a href="{{ url_for('marks_entry') }}">Go to marks entry →</a>
+  </div>
+  <div class="table-wrap">
+    <table class="table">
+      <thead>
+        <tr>
+          <th>Student</th>
+          <th>Class</th>
+          <th>Exam</th>
+          <th>Subject</th>
+          <th class="num">Marks</th>
+          <th class="num">%</th>
+          <th>Grade</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for r in recent %}
+        <tr>
+          <td class="strong">{{ r.name }}<div style="font-size:11.5px;color:var(--muted);font-weight:400">{{ r.roll_no }}</div></td>
+          <td>{{ r.class }}–{{ r.section }}</td>
+          <td>{{ r.exam }}</td>
+          <td>{{ r.subject }}</td>
+          <td class="num">{{ r.obt|trim_zero }}/{{ r.maxm|trim_zero }}</td>
+          <td class="num pct {{ 'good' if r.pct >= 50 else 'low' }}">{{ r.pct }}%</td>
+          <td><span class="badge grade-{{ r.grade|lower|replace('+','p') }}">{{ r.grade }}</span></td>
+        </tr>
+        {% else %}
+        <tr><td colspan="7" class="empty">No marks entered yet — start from the Marks Entry page.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  barChart('chart-grades', {{ grade_labels|tojson }}, {{ grade_values|tojson }},
+    { max: {{ grade_max }}, colors: ['#16a34a', '#2563eb', '#60a5fa', '#f59e0b', '#fbbf24', '#ef4444'] });
+  lineChart('chart-exams', {{ exam_labels|tojson }}, {{ exam_values|tojson }},
+    { min: 0, max: 100, suffix: '%' });
+  hBarChart('chart-subjects', {{ subject_labels|tojson }}, {{ subject_values|tojson }},
+    { max: 100, suffix: '%', color: '#133a63' });
+</script>
+{% endblock %}

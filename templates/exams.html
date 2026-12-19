@@ -1,0 +1,77 @@
+{% extends 'base.html' %}
+{% block title %}Exams{% endblock %}
+{% block heading %}Exams{% endblock %}
+{% block subheading %}Manage examinations and their maximum marks{% endblock %}
+
+{% block content %}
+<div class="card">
+  <div class="card-head">
+    <h3>Schedule a New Exam</h3>
+    <span class="card-note">Max marks apply to every subject</span>
+  </div>
+  <div class="card-body">
+    <form method="post" action="{{ url_for('exams') }}" class="toolbar" style="margin-bottom:0">
+      <div class="field">
+        <label for="ename">Exam Name</label>
+        <input class="input" type="text" id="ename" name="name" required placeholder="e.g. Quiz 3" style="min-width:200px">
+      </div>
+      <div class="field">
+        <label for="emax">Max Marks / Subject</label>
+        <input class="input" type="number" id="emax" name="max_marks" min="1" max="200" step="0.5" required placeholder="50" style="min-width:120px">
+      </div>
+      <div class="field">
+        <label for="edate">Exam Date</label>
+        <input class="input" type="date" id="edate" name="exam_date" required value="{{ today_iso }}" style="min-width:150px">
+      </div>
+      <button class="btn" type="submit">Add Exam</button>
+    </form>
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-head">
+    <h3>Exam Register</h3>
+    <span class="card-note">{{ exams|length }} exams recorded</span>
+  </div>
+  <div class="table-wrap">
+    <table class="table">
+      <thead>
+        <tr>
+          <th>Exam</th>
+          <th>Date</th>
+          <th class="num">Max Marks</th>
+          <th class="num">Entries</th>
+          <th class="num">Average %</th>
+          <th style="width:210px">Actions</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for e in exams %}
+        <tr>
+          <td class="strong">{{ e.name }}</td>
+          <td>{{ e.exam_date }}</td>
+          <td class="num">{{ e.max_marks|trim_zero }}</td>
+          <td class="num">{{ e.entries }}</td>
+          <td class="num">
+            {% if e.avg is not none %}
+            <span class="pct {{ 'good' if e.avg >= 50 else 'low' }}">{{ e.avg }}%</span>
+            {% else %}
+            <span style="color:var(--muted)">—</span>
+            {% endif %}
+          </td>
+          <td>
+            <a class="btn-link" href="{{ url_for('marks_entry', exam_id=e.id) }}">Enter marks</a>
+            <form method="post" action="{{ url_for('delete_exam', eid=e.id) }}" style="display:inline"
+                  onsubmit="return confirm('Delete exam “{{ e.name }}” and all its marks?')">
+              <button class="btn-link danger" type="submit">Delete</button>
+            </form>
+          </td>
+        </tr>
+        {% else %}
+        <tr><td colspan="6" class="empty">No exams yet — add one above.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}

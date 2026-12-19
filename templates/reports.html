@@ -1,0 +1,134 @@
+{% extends 'base.html' %}
+{% block title %}Reports & Grades{% endblock %}
+{% block heading %}Reports &amp; Grades{% endblock %}
+{% block subheading %}Grade analysis, subject performance and class rankings{% endblock %}
+
+{% block content %}
+<div class="toolbar">
+  <form method="get" action="{{ url_for('reports') }}">
+    <div class="field">
+      <label for="class">Filter Ranking by Class</label>
+      <select class="input" id="class" name="class">
+        <option value="">All classes</option>
+        {% for c in classes %}
+        <option value="{{ c }}" {{ 'selected' if class_f == c }}>{{ c }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <button class="btn" type="submit">Apply</button>
+    {% if class_f %}<a class="btn btn-ghost" href="{{ url_for('reports') }}">Clear</a>{% endif %}
+  </form>
+</div>
+
+<div class="grid-2">
+  <div class="card" style="margin-bottom:0">
+    <div class="card-head">
+      <h3>Class Comparison</h3>
+      <span class="card-note">Average overall %</span>
+    </div>
+    <div class="chart" id="chart-classes"></div>
+  </div>
+  <div class="card" style="margin-bottom:0">
+    <div class="card-head">
+      <h3>Grade Scale</h3>
+      <span class="card-note">Institute grading policy</span>
+    </div>
+    <div class="card-body">
+      {% for band in grade_scale %}
+      <div class="scale-row">
+        <span class="badge grade-{{ band.code|lower|replace('+','p') }}">{{ band.code }}</span>
+        <span>{{ band.label }}</span>
+        <span class="range">{{ band.range }}</span>
+      </div>
+      {% endfor %}
+    </div>
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-head">
+    <h3>Subject Performance</h3>
+    <span class="card-note">Across all recorded exams</span>
+  </div>
+  <div class="table-wrap">
+    <table class="table">
+      <thead>
+        <tr>
+          <th>Subject</th>
+          <th class="num">Entries</th>
+          <th class="num">Average %</th>
+          <th class="num">Highest %</th>
+          <th class="num">Lowest %</th>
+          <th class="num">Pass Rate</th>
+          <th>Status</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for s in subject_stats %}
+        <tr>
+          <td class="strong">{{ s.subject }}</td>
+          <td class="num">{{ s.entries }}</td>
+          <td class="num"><span class="pct {{ 'good' if s.avg >= 50 else 'low' }}">{{ s.avg }}%</span></td>
+          <td class="num">{{ s.hi }}%</td>
+          <td class="num">{{ s.lo }}%</td>
+          <td class="num">{{ s.pass }}%</td>
+          <td>
+            {% if s.avg >= 75 %}<span class="badge badge-green">Strong</span>
+            {% elif s.avg >= 55 %}<span class="badge badge-blue">Satisfactory</span>
+            {% else %}<span class="badge" style="background:var(--red-soft);color:#b32020">Needs attention</span>{% endif %}
+          </td>
+        </tr>
+        {% else %}
+        <tr><td colspan="7" class="empty">No marks data yet.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-head">
+    <h3>Student Ranking{% if class_f %} — {{ class_f }}{% endif %}</h3>
+    <span class="card-note">Ranked by overall percentage</span>
+  </div>
+  <div class="table-wrap">
+    <table class="table">
+      <thead>
+        <tr>
+          <th class="num" style="width:60px">Rank</th>
+          <th>Roll No</th>
+          <th>Student</th>
+          <th>Class</th>
+          <th class="num">Scored</th>
+          <th class="num">Max</th>
+          <th class="num">%</th>
+          <th>Grade</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for r in ranking %}
+        <tr>
+          <td class="num rank-pos {{ 'top' if loop.index <= 3 }}">{{ loop.index }}</td>
+          <td class="strong">{{ r.roll_no }}</td>
+          <td>{{ r.name }}</td>
+          <td>{{ r.class }}–{{ r.section }}</td>
+          <td class="num">{{ r.obt|trim_zero }}</td>
+          <td class="num">{{ r.mx|trim_zero }}</td>
+          <td class="num pct {{ 'good' if r.pct >= 50 else 'low' }}">{{ r.pct }}%</td>
+          <td><span class="badge grade-{{ r.grade|lower|replace('+','p') }}">{{ r.grade }}</span></td>
+        </tr>
+        {% else %}
+        <tr><td colspan="8" class="empty">No students found.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  hBarChart('chart-classes', {{ class_labels|tojson }}, {{ class_values|tojson }},
+    { max: 100, suffix: '%', color: '#133a63' });
+</script>
+{% endblock %}

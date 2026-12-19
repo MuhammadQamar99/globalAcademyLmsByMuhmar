@@ -1,0 +1,136 @@
+{% extends 'base.html' %}
+{% block title %}Marks Entry{% endblock %}
+{% block heading %}Marks Entry{% endblock %}
+{% block subheading %}Enter or update subject marks for an exam{% endblock %}
+
+{% block content %}
+<div class="card">
+  <div class="card-head">
+    <h3>Select Exam &amp; Class</h3>
+    <span class="card-note">Changing a selection reloads the grid</span>
+  </div>
+  <div class="card-body">
+    <form method="get" action="{{ url_for('marks_entry') }}" id="selForm" class="entry-form-bar">
+      <div class="field">
+        <label for="exam_id">Exam</label>
+        <select class="input" id="exam_id" name="exam_id" onchange="document.getElementById('selForm').submit()">
+          <option value="">— Choose exam —</option>
+          {% for e in exams %}
+          <option value="{{ e.id }}" {{ 'selected' if exam and exam.id == e.id }}>
+            {{ e.name }} (max {{ e.max_marks|trim_zero }})
+          </option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="field">
+        <label for="class">Class</label>
+        <select class="input" id="class" name="class" onchange="document.getElementById('selForm').submit()">
+          {% for c in classes %}
+          <option value="{{ c }}" {{ 'selected' if class_f == c }}>{{ c }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      {% if student %}
+      <div class="field">
+        <label>Jump to</label>
+        <a class="btn btn-ghost" href="{{ url_for('marks_entry', exam_id=exam.id if exam else '', class=class_f) }}">Clear student focus</a>
+      </div>
+      {% endif %}
+    </form>
+  </div>
+</div>
+
+{% if not exam %}
+<div class="entry-hint">👈 Choose an exam above to start entering marks. Each class has a fixed subject set; marks are saved out of the exam's max marks.</div>
+{% elif not students_of_class %}
+<div class="entry-hint">No students found in <strong>{{ class_f }}</strong>. Add students first from the <a href="{{ url_for('students') }}">Students</a> page.</div>
+{% else %}
+<div class="card">
+  <div class="card-head">
+    <h3>{{ exam.name }} — {{ class_f }}</h3>
+    <span class="card-note">Max {{ exam.max_marks|trim_zero }} marks per subject · {{ exam.exam_date }} · {{ students_of_class|length }} students</span>
+  </div>
+  <form method="post" action="{{ url_for('marks_entry') }}">
+    <input type="hidden" name="exam_id" value="{{ exam.id }}">
+    <input type="hidden" name="class" value="{{ class_f }}">
+    <div class="table-wrap">
+      <table class="table entry-table">
+        <thead>
+          <tr>
+            <th>Roll No</th>
+            <th>Student</th>
+            {% for sub in subjects %}
+            <th>{{ sub }}</th>
+            {% endfor %}
+            <th>Total</th>
+            <th>%</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for st in students_of_class %}
+          <tr data-student="{{ st.id }}" {{ 'style=background:#eaf1ff' if student and student.id == st.id }}>
+            <td class="strong" style="white-space:nowrap">{{ st.roll_no }}</td>
+            <td style="white-space:nowrap">{{ st.name }}</td>
+            {% for sub in subjects %}
+            <td class="center">
+              <input class="mark-input" type="number" min="0" max="{{ exam.max_marks }}" step="0.5"
+                     name="{{ st.id }}|{{ sub }}"
+                     value="{{ existing.get(st.id ~ '|' ~ sub, '') }}"
+                     data-max="{{ exam.max_marks }}">
+            </td>
+            {% endfor %}
+            <td class="row-total" data-total>—</td>
+            <td class="row-total" data-pct style="color:var(--muted)">—</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <div class="save-bar">
+      <span class="note">Leave a cell empty to clear that mark. Values are validated against max marks on save.</span>
+      <button class="btn" type="submit">Save Marks</button>
+    </div>
+  </form>
+</div>
+{% endif %}
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  var rows = document.querySelectorAll('tr[data-student]');
+  var nCols = {{ subjects|length if subjects else 0 }};
+  var maxPer = {{ exam.max_marks if exam else 0 }};
+
+  function recalc(row) {
+    var total = 0, filled = false;
+    row.querySelectorAll('.mark-input').forEach(function (inp) {
+      var v = parseFloat(inp.value);
+      if (!isNaN(v)) { total += v; filled = true; }
+    });
+    var t = row.querySelector('[data-total]');
+    var p = row.querySelector('[data-pct]');
+    if (!filled) { t.textContent = '—'; p.textContent = '—'; return; }
+    var maxT = maxPer * nCols;
+    var pct = maxT ? Math.round((total / maxT) * 1000) / 10 : 0;
+    t.textContent = Math.round(total * 100) / 100 + '/' + maxT;
+    p.textContent = pct + '%';
+    p.style.color = pct >= 50 ? 'var(--green)' : 'var(--red)';
+    p.style.fontWeight = '700';
+  }
+
+  rows.forEach(function (row) {
+    row.querySelectorAll('.mark-input').forEach(function (inp) {
+      inp.addEventListener('input', function () {
+        var max = parseFloat(inp.getAttribute('max'));
+        var v = parseFloat(inp.value);
+        if (!isNaN(v) && v > max) inp.style.borderColor = 'var(--red)';
+        else inp.style.borderColor = '';
+        recalc(row);
+      });
+    });
+    recalc(row);
+  });
+})();
+</script>
+{% endblock %}

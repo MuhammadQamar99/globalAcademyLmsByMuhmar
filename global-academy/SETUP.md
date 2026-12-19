@@ -1,0 +1,190 @@
+# Global Academy — Results Portal · Setup Guide
+
+A static website (deploys to **Netlify** free) with a **Supabase** free database.
+Students can search results, browse class/school results and see the Top-10 leaderboard.
+Admins (open access) can add classes, subjects, students and marks — manually or by
+uploading Excel/CSV sheets.
+
+---
+
+## 1. Create the database (Supabase — free)
+
+1. Sign up at **https://supabase.com** → **New project** (any name, e.g. `global-academy`).
+   Wait ~2 minutes for it to be ready.
+2. In the left sidebar open **SQL Editor** → **New query**.
+3. Paste the whole script below → click **Run**.
+
+```sql
+-- Global Academy schema
+create table if not exists classes (
+  id         bigint generated always as identity primary key,
+  name       text not null unique,
+  created_at timestamptz default now()
+);
+
+create table if not exists subjects (
+  id         bigint generated always as identity primary key,
+  class_id   bigint not null references classes(id) on delete cascade,
+  name       text not null,
+  created_at timestamptz default now(),
+  unique (class_id, name)
+);
+
+create table if not exists students (
+  id         bigint generated always as identity primary key,
+  class_id   bigint not null references classes(id) on delete cascade,
+  roll_no    text not null,
+  name       text not null,
+  created_at timestamptz default now(),
+  unique (class_id, roll_no)
+);
+
+create table if not exists exams (
+  id         bigint generated always as identity primary key,
+  name       text not null,
+  max_marks  numeric not null check (max_marks > 0),
+  exam_date  date,
+  created_at timestamptz default now()
+);
+
+create table if not exists marks (
+  id          bigint generated always as identity primary key,
+  student_id  bigint not null references students(id) on delete cascade,
+  exam_id     bigint not null references exams(id) on delete cascade,
+  subject_id  bigint not null references subjects(id) on delete cascade,
+  obtained    numeric not null check (obtained >= 0),
+  created_at  timestamptz default now(),
+  unique (student_id, exam_id, subject_id)
+);
+
+create index if not exists idx_marks_student on marks(student_id);
+create index if not exists idx_marks_exam on marks(exam_id);
+
+-- Row-level security: everyone can READ results,
+-- only signed-in admins can INSERT/UPDATE/DELETE.
+alter table classes  enable row level security;
+alter table subjects enable row level security;
+alter table students enable row level security;
+alter table exams    enable row level security;
+alter table marks    enable row level security;
+
+create policy "public read" on classes  for select using (true);
+create policy "admin write" on classes  for all    using (auth.uid() is not null) with check (auth.uid() is not null);
+create policy "public read" on subjects for select using (true);
+create policy "admin write" on subjects for all    using (auth.uid() is not null) with check (auth.uid() is not null);
+create policy "public read" on students for select using (true);
+create policy "admin write" on students for all    using (auth.uid() is not null) with check (auth.uid() is not null);
+create policy "public read" on exams    for select using (true);
+create policy "admin write" on exams    for all    using (auth.uid() is not null) with check (auth.uid() is not null);
+create policy "public read" on marks    for select using (true);
+create policy "admin write" on marks    for all    using (auth.uid() is not null) with check (auth.uid() is not null);
+```
+
+> **Already ran the earlier version** (with the open `public write` policies)?
+> Run this one-time upgrade instead of re-creating everything:
+>
+> ```sql
+> drop policy if exists "public write" on classes;
+> drop policy if exists "public write" on subjects;
+> drop policy if exists "public write" on students;
+> drop policy if exists "public write" on exams;
+> drop policy if exists "public write" on marks;
+>
+> create policy "admin write" on classes  for all using (auth.uid() is not null) with check (auth.uid() is not null);
+> create policy "admin write" on subjects for all using (auth.uid() is not null) with check (auth.uid() is not null);
+> create policy "admin write" on students for all using (auth.uid() is not null) with check (auth.uid() is not null);
+> create policy "admin write" on exams    for all using (auth.uid() is not null) with check (auth.uid() is not null);
+> create policy "admin write" on marks    for all using (auth.uid() is not null) with check (auth.uid() is not null);
+> ```
+
+## 2. Get your keys
+
+1. Open your project in the Supabase dashboard.
+2. **Easiest:** click the **Connect** button at the top of the page — it shows the
+   URL and key ready to copy.
+   **Or:** open **Project Settings (⚙ gear icon, bottom of left sidebar) → API Keys**.
+3. Copy these two values:
+   - **Project URL** — looks like `https://abcdefgh.supabase.co`
+   - **Key** — the one labelled **anon / public** (long `eyJ…` string) *or* the
+     **`sb_publishable_…`** key (new projects only have this one — it's the same
+     thing and works identically)
+4. Open `config.js` in this folder and paste them:
+
+> ⚠️ Do **not** use the `service_role` / `sb_secret_…` key — it bypasses all
+> security and must never appear in a website. Also don't copy the dashboard URL
+> from your browser's address bar; the Project URL is only on that settings page.
+
+```js
+window.APP_CONFIG = {
+  SUPABASE_URL: "https://xxxx.supabase.co",     // ← Project URL
+  SUPABASE_ANON_KEY: "sb_publishable_..."       // ← anon/public or publishable key
+};
+```
+
+Save the file. Until both values are filled in, the site runs in **demo mode** with sample data
+(stored only in that browser) — useful for exploring before going live.
+
+## 3. Create the admin login (Supabase Auth)
+
+The Admin page now requires a real email + password, and the database itself
+rejects any write from someone who isn't signed in.
+
+1. Supabase → **Authentication → Users → + Add user**
+2. Enter an email and password for yourself (e.g. `admin@globalacademy.edu`),
+   leave **Auto Confirm** on → **Create user**.
+3. Use those exact credentials on the site's **Admin → Sign In** screen.
+
+Students never see this — the public Results and Leaderboard pages need no login.
+
+**Demo mode note:** before the database is connected, the sign-in screen accepts
+any email & password (demo data only lives in that browser anyway).
+
+## 4. Deploy to Netlify
+
+**Option A — drag & drop (fastest):**
+1. Go to **https://app.netlify.com/drop**
+2. Drag this whole folder (`global-academy/`) onto the page.
+3. Done — you get a live URL like `https://random-name.netlify.app`.
+
+**Option B — Git:**
+1. Push this folder to a GitHub repo.
+2. Netlify → **Add new site → Import an existing project** → pick the repo.
+3. Build command: *(leave empty)* · Publish directory: `.`
+
+After editing `config.js` later, re-drag the folder (Option A) or push a commit (Option B).
+
+## 5. Using the site
+
+### Admin panel (email + password login)
+- **Sign In** — open **Admin** in the menu and log in with the Supabase user you
+  created in step 3. Signed-out visitors only see the login form.
+- **Classes & Subjects** — add classes, assign subjects to each class.
+- **Students** — add one at a time, or use Excel import for bulk.
+- **Exams** — e.g. Quiz 1 (20), Midterm (50), Final (100). Max marks applies to every subject.
+- **Marks Entry** — pick exam + class → type marks in the grid → Save.
+- **Excel Import** — two modes:
+  - **Marks sheet**: columns `Roll No, Name, <Subject1>, <Subject2>, …` — headers must match
+    the subject names of that class. Download the template button pre-fills current students.
+  - **Student roster**: columns `Roll No, Name` — creates missing students, updates names.
+  - Accepts `.xlsx`, `.xls` and `.csv`. Empty cells keep existing marks.
+
+### Students / parents (public pages)
+- **Results** — search by name or roll number; or click class chips to browse; tap a
+  student for their full marks sheet + exam summary + class position.
+- **Leaderboard** — Top 10 school-wide or filtered per class.
+
+## 6. Your logo
+
+Replace `assets/logo.svg` with your Global Academy logo (best: an SVG, or convert a
+PNG to SVG; alternatively send the file and update the two `<img src="assets/logo.svg">`
+references in `index.html` to your filename).
+
+## 7. Notes
+
+- **Photo capture / OCR** of paper marks sheets is planned for a later version
+  (Excel + manual entry ship first).
+- **Security model:** the public can *read* results (that's the point of the site),
+  but every *write* is checked by Supabase — only the admin account you created
+  can add or change data, even if someone bypasses the login screen and calls the
+  API directly.
+- Data lives in Supabase — clearing your browser cache never loses results.

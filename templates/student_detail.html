@@ -1,0 +1,109 @@
+{% extends 'base.html' %}
+{% block title %}{{ s.name }}{% endblock %}
+{% block heading %}Student Record{% endblock %}
+{% block subheading %}Marks sheet and grade report for {{ s.name }}{% endblock %}
+
+{% block content %}
+<a class="back-link" href="{{ url_for('students') }}">← Back to students</a>
+
+<div class="grid-2">
+  <div class="card" style="margin-bottom:0">
+    <div class="card-body">
+      <div class="profile">
+        <div class="avatar">{{ s.name[0]|upper }}</div>
+        <div>
+          <h2 class="profile-name">{{ s.name }}</h2>
+          <div class="profile-meta">{{ s.roll_no }} · {{ s.class }}–{{ s.section }} · Enrolled {{ s.created_at }}</div>
+        </div>
+      </div>
+      <div class="meta-grid">
+        <div class="meta-item"><div class="k">Overall</div>
+          <div class="v pct {{ 'good' if overall.pct >= 50 else 'low' }}">{{ overall.pct if overall.pct is not none else '—' }}{{ '%' if overall.pct is not none else '' }}</div></div>
+        <div class="meta-item"><div class="k">Grade</div>
+          <div class="v">{% if overall.grade %}<span class="badge grade-{{ overall.grade|lower|replace('+','p') }}">{{ overall.grade }}</span>{% else %}—{% endif %}</div></div>
+        <div class="meta-item"><div class="k">Exams Taken</div><div class="v">{{ overall.exams }}</div></div>
+        <div class="meta-item"><div class="k">Marks Scored</div><div class="v">{{ overall.obt|trim_zero }} / {{ overall.maxm|trim_zero }}</div></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="card" style="margin-bottom:0">
+    <div class="card-head"><h3>Exam Summary</h3><span class="card-note">Per-exam performance</span></div>
+    <div class="table-wrap">
+      <table class="table">
+        <thead>
+          <tr><th>Exam</th><th>Date</th><th class="num">Marks</th><th class="num">%</th><th>Grade</th></tr>
+        </thead>
+        <tbody>
+          {% for e in exam_summary %}
+          <tr>
+            <td class="strong">{{ e.name }}</td>
+            <td>{{ e.exam_date }}</td>
+            <td class="num">{{ e.obt|trim_zero }}/{{ e.max_total|trim_zero }}</td>
+            <td class="num pct {{ 'good' if e.pct >= 50 else 'low' }}">{{ e.pct }}%</td>
+            <td><span class="badge grade-{{ e.grade|lower|replace('+','p') }}">{{ e.grade }}</span></td>
+          </tr>
+          {% else %}
+          <tr><td colspan="5" class="empty">No marks recorded yet.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-head">
+    <h3>Full Marks Sheet</h3>
+    <span class="card-note">Obtained / max marks per subject</span>
+  </div>
+  <div class="table-wrap">
+    <table class="table">
+      <thead>
+        <tr>
+          <th>Subject</th>
+          {% for e in exams %}
+          <th class="center">{{ e.name }}</th>
+          {% endfor %}
+          <th class="num">Total</th>
+          <th class="num">%</th>
+          <th>Grade</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in sheet %}
+        <tr>
+          <td class="strong">{{ row.subject }}</td>
+          {% for e in exams %}
+          {% set cell = row.cells[e.name] %}
+          <td class="center">
+            {% if cell %}
+            <span class="{{ 'pct' }}">{{ cell.obt|trim_zero }}</span>
+            <span style="color:var(--muted);font-size:12px">/{{ cell.maxm|trim_zero }}</span>
+            {% else %}
+            <span style="color:#c2cbd8">—</span>
+            {% endif %}
+          </td>
+          {% endfor %}
+          <td class="num strong">{{ row.obt|trim_zero }}/{{ row.maxm|trim_zero }}</td>
+          {% if row.maxm %}
+          <td class="num pct {{ 'good' if row.pct >= 50 else 'low' }}">{{ row.pct }}%</td>
+          <td><span class="badge grade-{{ row.grade|lower|replace('+','p') }}">{{ row.grade }}</span></td>
+          {% else %}
+          <td class="num" style="color:var(--muted)">—</td>
+          <td><span class="badge badge-gray">N/A</span></td>
+          {% endif %}
+        </tr>
+        {% endfor %}
+        {% if not sheet %}
+        <tr><td colspan="{{ exams|length + 4 }}" class="empty">No subjects found for this class.</td></tr>
+        {% endif %}
+      </tbody>
+    </table>
+  </div>
+  <div class="save-bar">
+    <span class="note">Grade scale: A+ ≥ 90 · A 80–89 · B 70–79 · C 60–69 · D 50–59 · F &lt; 50</span>
+    <a class="btn" href="{{ url_for('marks_entry', student=s.id) }}">Edit Marks</a>
+  </div>
+</div>
+{% endblock %}
