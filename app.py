@@ -8,13 +8,16 @@ import random
 from datetime import date, datetime
 
 from flask import (Flask, g, flash, redirect, render_template, request,
-                   url_for)
+                   url_for, session)
+from functools import wraps
+from urllib.parse import quote
+import re
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.path.join(BASE_DIR, "marks_portal.db")
 
 app = Flask(__name__)
-app.secret_key = "mit-marks-portal-dev"
+app.secret_key = os.environ.get("FLASK_SECRET_KEY") or os.urandom(32)
 
 # ---------------------------------------------------------------------------
 # Reference data
@@ -127,6 +130,7 @@ CREATE TABLE IF NOT EXISTS students (
     name       TEXT NOT NULL,
     class      TEXT NOT NULL,
     section    TEXT NOT NULL DEFAULT 'A',
+    parent_phone TEXT,
     created_at TEXT DEFAULT (date('now'))
 );
 CREATE TABLE IF NOT EXISTS exams (
@@ -192,6 +196,10 @@ def init_db():
     fresh = not os.path.exists(DB_PATH)
     db = sqlite3.connect(DB_PATH)
     db.executescript(SCHEMA)
+    # Upgrade databases created before parent weekly reports were introduced.
+    columns = {row[1] for row in db.execute("PRAGMA table_info(students)")}
+    if "parent_phone" not in columns:
+        db.execute("ALTER TABLE students ADD COLUMN parent_phone TEXT")
     if fresh or db.execute("SELECT COUNT(*) FROM students").fetchone()[0] == 0:
         seed(db)
     db.close()
@@ -474,6 +482,78 @@ def student_detail(sid):
     return render_template("student_detail.html", active="students",
                            s=s, overall=overall, exams=exams,
                            exam_summary=exam_summary, sheet=sheet)
+
+
+def admin_required(view):
+    @wraps(view)
+    def wrapped(*args, **kwargs):
+        if not session.get("is_admin"):
+            flash("Sign in as an admin to manage private parent contact details.", "error")
+            return redirect(url_for("admin_login", next=request.path))
+        return view(*args, **kwargs)
+    return wrapped
+
+
+@app.route("/admin/login", methods=["GET", "POST"])
+def admin_login():
+    if request.method == "POST":
+        configured = os.environ.get("ADMIN_PASSWORD")
+        if configured and request.form.get("password") == configured:
+            session["is_admin"] = True
+            flash("Admin access enabled.", "success")
+            target = request.form.get("next") or url_for("students")
+            return redirect(target if target.startswith("/") and not target.startswith("//") else url_for("students"))
+        flash("Invalid password, or ADMIN_PASSWORD is not configured on the server.", "error")
+    return render_template("admin_login.html", active="")
+
+
+@app.route("/admin/logout", methods=["POST"])
+def admin_logout():
+    session.pop("is_admin", None)
+    flash("Signed out of admin mode.", "success")
+    return redirect(url_for("students"))
+
+
+@app.route("/students/<int:sid>/parent", methods=["POST"])
+@admin_required
+def update_parent_phone(sid):
+    phone = (request.form.get("parent_phone") or "").strip()
+    # WhatsApp accepts international digits; keep an optional leading +.
+    normalized = phone.replace(" ", "").replace("-", "").replace("(", "").replace(")", "")
+    if normalized and not re.fullmatch(r"\+?\d{8,15}", normalized):
+        flash("Enter the parent's phone in international format, e.g. +923001234567.", "error")
+    else:
+        get_db().execute("UPDATE students SET parent_phone = ? WHERE id = ?", (normalized or None, sid))
+        get_db().commit()
+        flash("Parent WhatsApp number saved.", "success")
+    return redirect(url_for("student_detail", sid=sid))
+
+
+@app.route("/students/<int:sid>/weekly-report")
+def weekly_report(sid):
+    db = get_db()
+    student = db.execute("SELECT * FROM students WHERE id = ?", (sid,)).fetchone()
+    if not student:
+        flash("Student not found.", "error")
+        return redirect(url_for("students"))
+    items = db.execute("""
+        SELECT m.subject, m.marks_obtained, e.max_marks, e.name AS exam_name,
+               e.exam_date
+        FROM marks m JOIN exams e ON e.id = m.exam_id
+        WHERE m.student_id = ? AND date(m.entered_at) >= date('now', '-7 days')
+        ORDER BY e.exam_date DESC, m.subject
+    """, (sid,)).fetchall()
+    total = sum(float(x["marks_obtained"]) for x in items)
+    maximum = sum(float(x["max_marks"]) for x in items)
+    pct = round(100 * total / maximum, 1) if maximum else None
+    message = (f"Weekly progress report for {student['name']} ({student['class']}–{student['section']}): "
+               f"{pct}% across {len(items)} subject result(s) recorded in the last 7 days. "
+               f"View report: {request.url}")
+    phone = (student["parent_phone"] or "").replace("+", "")
+    return render_template("weekly_report.html", student=dict(student), items=items,
+                           total=total, maximum=maximum, pct=pct, message=message,
+                           whatsapp_url="https://wa.me/{}?text={}".format(
+                               phone, __import__("urllib.parse", fromlist=["quote"]).quote(message)) if phone else None)
 
 
 @app.route("/students/<int:sid>/delete", methods=["POST"])

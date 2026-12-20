@@ -5,6 +5,23 @@
 
 {% block content %}
 <a class="back-link" href="{{ url_for('students') }}">← Back to students</a>
+<div class="card">
+  <div class="card-head"><h3>Weekly Parent Report</h3><span class="card-note">Share this week's progress with the parent on WhatsApp</span></div>
+  <div class="card-body">
+    {% if session.get('is_admin') %}
+    <form method="post" action="{{ url_for('update_parent_phone', sid=s.id) }}" style="display:flex;gap:12px;align-items:end;flex-wrap:wrap">
+      <div class="field"><label for="parent_phone">Private parent WhatsApp number (admin only)</label>
+        <input class="input" id="parent_phone" name="parent_phone" type="tel" value="{{ s.parent_phone or '' }}" placeholder="+923001234567"></div>
+      <button class="btn" type="submit">Save number</button>
+    </form>
+    <p class="card-note" style="margin-top:10px">Only signed-in admins can view or change this number. Parent reports do not display contact details.</p>
+    {% else %}
+    <p>Parent contact details are private. <a href="{{ url_for('admin_login', next=request.path) }}">Admin sign-in</a> required to manage them.</p>
+    {% endif %}
+    <a class="btn btn-ghost" href="{{ url_for('weekly_report', sid=s.id) }}">Preview weekly report</a>
+    <p class="card-note" style="margin-top:10px">WhatsApp opens with a prepared message; staff must review and send it. Automated Sunday delivery requires WhatsApp Business API credentials and a scheduled worker.</p>
+  </div>
+</div>
 
 <div class="grid-2">
   <div class="card" style="margin-bottom:0">

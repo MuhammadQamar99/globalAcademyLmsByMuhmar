@@ -1,0 +1,17 @@
+{% extends 'base.html' %}
+{% block title %}Admin sign in{% endblock %}
+{% block heading %}Admin sign in{% endblock %}
+{% block subheading %}Private parent contact settings{% endblock %}
+{% block content %}
+<div class="card" style="max-width:520px">
+  <div class="card-head"><h3>Admin access</h3></div>
+  <div class="card-body">
+    <p>Only admins can see or update parent WhatsApp numbers. Configure <code>ADMIN_PASSWORD</code> and <code>FLASK_SECRET_KEY</code> on the server before signing in.</p>
+    <form method="post" action="{{ url_for('admin_login') }}">
+      <input type="hidden" name="next" value="{{ request.args.get('next', '') }}">
+      <div class="field"><label for="password">Admin password</label><input class="input" id="password" name="password" type="password" required autocomplete="current-password"></div>
+      <button class="btn" type="submit">Sign in</button>
+    </form>
+  </div>
+</div>
+{% endblock %}
