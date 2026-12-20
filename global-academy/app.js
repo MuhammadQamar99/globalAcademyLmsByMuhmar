@@ -369,6 +369,18 @@
     return `
     <a class="btn-link" href="#/results" data-act="close-student" style="font-size:13.5px">← Back to results</a>
 
+    <div class="card weekly-report-tools">
+      <div class="card-head"><h3>Weekly Parent Report</h3><span class="card-note">Printable progress summary · contact details stay private</span></div>
+      <div class="card-body" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+        <button class="btn gold" data-act="weekly-report" data-id="${s.id}">Preview / Save as PDF</button>
+        ${Auth.isSignedIn() ? `<form id="parentContactForm" style="display:flex;gap:8px;align-items:end;flex-wrap:wrap">
+          <input type="hidden" name="student_id" value="${s.id}">
+          <label class="field"><span>Private parent WhatsApp number (admin only)</span><input class="input" name="phone" type="tel" placeholder="+923001234567" pattern="\\+?[0-9 ()-]{8,20}" required></label>
+          <button class="btn" type="submit">Save contact</button>
+        </form>` : `<span class="card-note">Admin sign-in required to manage private contact details.</span>`}
+      </div>
+    </div>
+
     <div class="card">
       <div class="card-body">
         <div class="student-head">
@@ -445,6 +457,31 @@
         </table>
       </div>
     </div>`;
+  }
+
+  function openWeeklyReport(sid) {
+    const student = state.students.find(x => x.id === sid);
+    if (!student) return;
+    const cutoff = new Date(); cutoff.setDate(cutoff.getDate() - 7); cutoff.setHours(0, 0, 0, 0);
+    const recent = state.marks.filter(m => {
+      if (m.student_id !== sid) return false;
+      const exam = state.exams.find(e => e.id === m.exam_id);
+      return exam && exam.exam_date && new Date(exam.exam_date + "T00:00:00") >= cutoff;
+    });
+    const rows = recent.map(m => {
+      const ex = state.exams.find(e => e.id === m.exam_id);
+      const subject = state.subjects.find(s => s.id === m.subject_id);
+      const max = Number(ex.max_marks) || 0;
+      return `<tr><td>${esc(ex.exam_date || "—")}</td><td>${esc(ex.name)}</td><td>${esc(subject ? subject.name : "—")}</td><td>${fmt(m.obtained)} / ${fmt(max)}</td><td>${max ? (100 * Number(m.obtained) / max).toFixed(1) : "—"}%</td></tr>`;
+    }).join("");
+    const obtained = recent.reduce((sum, m) => sum + Number(m.obtained || 0), 0);
+    const maximum = recent.reduce((sum, m) => { const e = state.exams.find(x => x.id === m.exam_id); return sum + Number(e ? e.max_marks : 0); }, 0);
+    const pct = maximum ? (100 * obtained / maximum).toFixed(1) + "%" : "No results";
+    const report = window.open("", "_blank", "width=900,height=700");
+    if (!report) { toast("Allow pop-ups to preview the report", "error"); return; }
+    const shareText = `Weekly progress report for ${student.name} (${className(student.class_id)}): ${pct} across ${recent.length} result entries. A PDF report is ready to attach.`;
+    report.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>Weekly progress — ${esc(student.name)}</title><style>body{font:15px Arial;color:#17344f;margin:32px}.wrap{max-width:800px;margin:auto}.tag{color:#55718a;text-transform:uppercase;letter-spacing:1px;font-size:12px}h1{margin:8px 0}p{color:#60758a}.stats{display:flex;gap:12px;margin:22px 0}.stat{flex:1;background:#f0f5fa;padding:14px;border-radius:8px}.stat b{display:block;font-size:22px;margin-top:7px}table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:11px;border-bottom:1px solid #e2e8ef}th{font-size:12px;text-transform:uppercase;color:#61778b}.actions{display:flex;gap:10px;margin-bottom:20px}button,a{padding:11px 15px;border:0;border-radius:6px;background:#153d64;color:white;text-decoration:none;cursor:pointer}@media print{body{margin:8px}.actions{display:none}}</style></head><body><div class="wrap"><div class="actions"><button onclick="print()">Print / Save as PDF</button><a target="_blank" rel="noopener" href="https://wa.me/?text=${encodeURIComponent(shareText)}">Prepare WhatsApp message</a></div><div class="tag">Global Academy · Weekly Student Progress</div><h1>${esc(student.name)}</h1><p>${esc(student.roll_no)} · ${esc(className(student.class_id))} · Generated ${new Date().toLocaleDateString()}</p><div class="stats"><div class="stat">Weekly average<b>${pct}</b></div><div class="stat">Marks<b>${fmt(obtained)} / ${fmt(maximum)}</b></div><div class="stat">Results<b>${recent.length}</b></div></div><h2>Recent results (last 7 days)</h2><table><thead><tr><th>Date</th><th>Assessment</th><th>Subject</th><th>Score</th><th>Percent</th></tr></thead><tbody>${rows || '<tr><td colspan="5">No results recorded in the last seven days.</td></tr>'}</tbody></table><p>For questions, please contact Global Academy.</p></div></body></html>`);
+    report.document.close();
   }
 
   function wireResults() {
@@ -1340,6 +1377,7 @@
     const id = Number(el.dataset.id);
     const v = el.dataset.v;
 
+    if (act === "weekly-report") { openWeeklyReport(id); return; }
     if (act === "open-student") {
       ev.preventDefault();
       ui.studentId = id;
@@ -1392,7 +1430,15 @@
     ev.preventDefault();
     if (form.id === "loginForm") { await handleLogin(form); return; }
     try {
-      if (form.id === "classForm") {
+      if (form.id === "parentContactForm") {
+        if (!Auth.isSignedIn()) { toast("Admin sign-in required", "error"); return; }
+        if (DB.mode !== "cloud") { toast("Connect Supabase to store private contact details securely", "error"); return; }
+        const phone = form.elements.phone.value.replace(/[\s()-]/g, "");
+        if (!/^\+?\d{8,15}$/.test(phone)) { toast("Enter a valid international phone number", "error"); return; }
+        await DB.upsert("parent_contacts", { student_id: Number(form.elements.student_id.value), whatsapp_phone: phone }, "student_id");
+        form.reset();
+        toast("Private parent contact saved", "success");
+      } else if (form.id === "classForm") {
         const name = form.elements.name.value.trim();
         if (!name) return;
         if (state.classes.some(c => c.name.toLowerCase() === name.toLowerCase())) {

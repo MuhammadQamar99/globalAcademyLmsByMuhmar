@@ -139,7 +139,29 @@ Students never see this — the public Results and Leaderboard pages need no log
 **Demo mode note:** before the database is connected, the sign-in screen accepts
 any email & password (demo data only lives in that browser anyway).
 
-## 4. Deploy to Netlify
+## 4. Private parent WhatsApp contacts
+
+The Results page includes a weekly progress-report preview on each student's detail page. Admins can save a parent WhatsApp number; it is stored separately from public student data and must never be added to the public `students` table. Run this migration in the Supabase SQL Editor:
+
+```sql
+create table if not exists parent_contacts (
+  student_id bigint primary key references students(id) on delete cascade,
+  whatsapp_phone text not null,
+  updated_at timestamptz not null default now()
+);
+alter table parent_contacts enable row level security;
+revoke all on parent_contacts from anon;
+grant select, insert, update, delete on parent_contacts to authenticated;
+drop policy if exists "admin manages parent contacts" on parent_contacts;
+create policy "admin manages parent contacts" on parent_contacts
+  for all to authenticated
+  using (auth.uid() is not null)
+  with check (auth.uid() is not null);
+```
+
+Only signed-in admins can write to this table. Anonymous users cannot read it. The weekly report does not show a phone number. Use **Print / Save as PDF**, then attach the PDF in WhatsApp; the WhatsApp button prepares a message only and does not send files automatically. Demo mode never stores phone details.
+
+## 5. Deploy to Netlify
 
 **Option A — drag & drop (fastest):**
 1. Go to **https://app.netlify.com/drop**
