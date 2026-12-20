@@ -175,9 +175,10 @@ const DB = (() => {
 
   async function list(table) {
     if (mode === "cloud") {
-      return rest("/rest/v1/" + table + "?select=*&order=id");
+      const order = table === "parent_contacts" ? "" : "&order=id";
+      return rest("/rest/v1/" + table + "?select=*" + order);
     }
-    return demoDB[table].map(r => Object.assign({}, r));
+    return (demoDB[table] || []).map(r => Object.assign({}, r));
   }
 
   async function insert(table, rows) {

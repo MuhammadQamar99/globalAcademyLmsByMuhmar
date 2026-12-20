@@ -28,7 +28,7 @@
     .map(w => w[0]).slice(0, 2).join("").toUpperCase();
 
   /* ---------------- state ---------------- */
-  const state = { classes: [], subjects: [], students: [], exams: [], marks: [], ready: false };
+  const state = { classes: [], subjects: [], students: [], exams: [], marks: [], parentContacts: [], parentContactError: "", ready: false };
   const ui = {
     search: "", studentId: null, classFilter: "", lbClass: "",
     adminTab: "org", entryExam: "", entryClass: "",
@@ -45,6 +45,12 @@
     state.students = students;
     state.exams = exams.sort((a, b) => String(a.exam_date || "").localeCompare(String(b.exam_date || "")));
     state.marks = marks;
+    state.parentContacts = [];
+    state.parentContactError = "";
+    if (Auth.isSignedIn() && DB.mode === "cloud") {
+      try { state.parentContacts = await DB.list("parent_contacts"); }
+      catch (e) { state.parentContactError = e.message || "Parent contacts could not be loaded."; }
+    }
     state.ready = true;
   }
 
@@ -374,6 +380,7 @@
 
     const rankList = classRanking(s.class_id);
     const rank = rankList.findIndex(x => x.s.id === s.id) + 1;
+    const parentContact = state.parentContacts.find(c => Number(c.student_id) === Number(s.id));
 
     const sheetRows = subjects.map(sj => {
       let o = 0, mx = 0;
@@ -397,8 +404,9 @@
         <button class="btn gold" data-act="weekly-report" data-id="${s.id}">Preview / Save as PDF</button>
         ${Auth.isSignedIn() ? `<form id="parentContactForm" style="display:flex;gap:8px;align-items:end;flex-wrap:wrap">
           <input type="hidden" name="student_id" value="${s.id}">
-          <label class="field"><span>Private parent WhatsApp number (admin only)</span><input class="input" name="phone" type="tel" placeholder="+923001234567" pattern="\\+?[0-9 ()-]{8,20}" required></label>
+          <label class="field"><span>Private parent WhatsApp number (admin only)</span><input class="input" name="phone" type="tel" value="${esc(parentContact ? parentContact.whatsapp_phone : "")}" placeholder="+923001234567" pattern="\\+?[0-9 ()-]{8,20}" required></label>
           <button class="btn" type="submit">Save contact</button>
+          ${parentContact ? `<span class="badge badge-green">Saved contact</span>` : `<span class="card-note">${state.parentContactError ? "Contact table unavailable — apply the SQL migration." : "No parent contact saved yet."}</span>`}
         </form>` : `<span class="card-note">Admin sign-in required to manage private contact details.</span>`}
       </div>
     </div>
@@ -632,6 +640,7 @@
     }
     try {
       await Auth.signIn(email, pass);
+      await loadAll();
       toast("Signed in as " + Auth.email(), "success");
       route();
     } catch (e) {
@@ -1424,6 +1433,7 @@
     if (act === "pick-class") { ui.adminTab = "org"; route(); return; }
     if (act === "signout") {
       await Auth.signOut();
+      state.parentContacts = [];
       toast("Signed out", "success");
       route();
       return;
@@ -1458,8 +1468,10 @@
         const phone = form.elements.phone.value.replace(/[\s()-]/g, "");
         if (!/^\+?\d{8,15}$/.test(phone)) { toast("Enter a valid international phone number", "error"); return; }
         await DB.upsert("parent_contacts", { student_id: Number(form.elements.student_id.value), whatsapp_phone: phone }, "student_id");
-        form.reset();
+        state.parentContacts = await DB.list("parent_contacts");
+        state.parentContactError = "";
         toast("Private parent contact saved", "success");
+        route();
       } else if (form.id === "classForm") {
         const name = form.elements.name.value.trim();
         if (!name) return;
