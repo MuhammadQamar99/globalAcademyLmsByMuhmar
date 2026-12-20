@@ -288,10 +288,10 @@
       list = list.filter(s =>
         s.name.toLowerCase().includes(q) ||
         String(s.roll_no).toLowerCase().includes(q));
-    } else if (ui.classFilter !== "") {
-      list = list.filter(s => s.class_id === ui.classFilter);
-    } else {
-      list = list.sort((a, b) => String(a.roll_no).localeCompare(String(b.roll_no)));
+    }
+    if (ui.classFilter !== "") list = list.filter(s => s.class_id === ui.classFilter);
+    if (!q && ui.classFilter === "") {
+      list = list.sort((a, b) => String(a.roll_no).localeCompare(String(b.roll_no), undefined, { numeric: true }));
     }
 
     if (q || ui.classFilter !== "") {
@@ -302,12 +302,34 @@
       });
     }
 
-    list = list.slice(0, 60);
-
     if (!state.students.length) {
       return `<div class="card"><div class="empty">No students yet — add them from the
         <a href="#/admin">Admin panel</a>.</div></div>`;
     }
+
+    const studentRow = s => {
+      const st = studentStats(s.id);
+      return `<div class="result-row" data-act="open-student" data-id="${s.id}">
+        <div class="avatar">${initials(s.name)}</div><div class="result-main">
+          <div class="result-name">${esc(s.name)}</div>
+          <div class="result-meta">${esc(s.roll_no)} · ${esc(className(s.class_id))}</div>
+        </div><div class="result-score">${st.pct != null
+          ? `<div class="big pct ${pctCls(st.pct)}">${st.pct}%</div><div class="small">${fmt(st.obt)} / ${fmt(st.mx)} marks</div><span class="badge ${gradeCls(st.grade)}" style="margin-top:4px">${st.grade}</span>`
+          : `<div class="big" style="color:var(--muted)">—</div><div class="small">no marks</div>`}</div>
+      </div>`;
+    };
+
+    if (!q && ui.classFilter === "") {
+      const groups = state.classes.slice().sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+      return groups.map(cls => {
+        const students = state.students.filter(s => s.class_id === cls.id)
+          .sort((a, b) => String(a.roll_no).localeCompare(String(b.roll_no), undefined, { numeric: true }));
+        if (!students.length) return "";
+        return `<div class="card"><div class="card-head"><h3>${esc(cls.name)}</h3><span class="card-note">${students.length} students</span></div><div class="result-list" style="padding:12px">${students.map(studentRow).join("")}</div></div>`;
+      }).join("") || `<div class="card"><div class="empty">No students found.</div></div>`;
+    }
+
+    list = list.slice(0, 60);
     if (!list.length) {
       return `<div class="card"><div class="empty">No students match
         <strong>${esc(ui.search)}</strong>${ui.classFilter !== "" ? " in " + esc(className(ui.classFilter)) : ""}.</div></div>`;
@@ -1478,6 +1500,10 @@
       } else return;
       await refresh();
     } catch (e) {
+      if (form.id === "parentContactForm" && /parent_contacts|schema cache|does not exist/i.test(e.message || "")) {
+        toast("Setup required: run the parent_contacts SQL migration in global-academy/SETUP.md using Supabase SQL Editor, then retry.", "error");
+        return;
+      }
       if (authFail(e)) return;
       toast("Failed: " + e.message, "error");
     }
