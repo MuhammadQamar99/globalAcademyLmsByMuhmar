@@ -161,7 +161,33 @@ create policy "admin manages parent contacts" on parent_contacts
 
 Only signed-in admins can write to this table. Anonymous users cannot read it. The weekly report does not show a phone number. Use **Print / Save as PDF**, then attach the PDF in WhatsApp; the WhatsApp button prepares a message only and does not send files automatically. Demo mode never stores phone details.
 
-## 5. Deploy to Netlify
+## 5. Different max marks per subject
+
+Lets one exam have, for example, Maths out of 75 and Biology out of 60. Run this once in the
+Supabase SQL Editor. It only adds a new table; existing data is not changed.
+
+```sql
+create table if not exists exam_subject_max (
+  exam_id    bigint not null references exams(id) on delete cascade,
+  subject_id bigint not null references subjects(id) on delete cascade,
+  max_marks  numeric not null check (max_marks > 0),
+  primary key (exam_id, subject_id)
+);
+alter table exam_subject_max enable row level security;
+grant select on exam_subject_max to anon, authenticated;
+grant insert, update, delete on exam_subject_max to authenticated;
+drop policy if exists "public read" on exam_subject_max;
+drop policy if exists "admin write" on exam_subject_max;
+create policy "public read" on exam_subject_max for select using (true);
+create policy "admin write" on exam_subject_max for all
+  using (auth.uid() is not null) with check (auth.uid() is not null);
+notify pgrst, 'reload schema';
+```
+
+Then refresh the site. Marks Entry shows an **Out of** row under the subject names. Until the
+script is run, every subject uses the exam's max marks.
+
+## 6. Deploy to Netlify
 
 **Option A — drag & drop (fastest):**
 1. Go to **https://app.netlify.com/drop**
@@ -175,7 +201,7 @@ Only signed-in admins can write to this table. Anonymous users cannot read it. T
 
 After editing `config.js` later, re-drag the folder (Option A) or push a commit (Option B).
 
-## 5. Using the site
+## 7. Using the site
 
 ### Admin panel (email + password login)
 - **Sign In** — open **Admin** in the menu and log in with the Supabase user you
@@ -184,7 +210,8 @@ After editing `config.js` later, re-drag the folder (Option A) or push a commit 
 - **Students** — add one at a time, or use Excel import for bulk. **Edit** corrects a name,
   roll number or class. If you change the class, marks move to the same subjects there;
   you are asked before any mark without a matching subject is deleted.
-- **Exams** — e.g. Quiz 1 (20), Midterm (50), Final (100). Max marks applies to every subject.
+- **Exams** — e.g. Quiz 1 (20), Midterm (50), Final (100). Max marks applies to every subject unless
+  you change it for one subject in the **Out of** row of Marks Entry.
   **Edit** corrects the name, max marks or date.
 - **Marks Entry** — pick exam + class → type marks in the grid → Save.
   - If a class has both **Biology** and **Computer** (or Computer Science), they share one
@@ -203,13 +230,13 @@ After editing `config.js` later, re-drag the folder (Option A) or push a commit 
   student for their full marks sheet + exam summary + class position.
 - **Leaderboard** — Top 10 school-wide or filtered per class.
 
-## 6. Your logo
+## 8. Your logo
 
 Replace `assets/logo.svg` with your Global Academy logo (best: an SVG, or convert a
 PNG to SVG; alternatively send the file and update the two `<img src="assets/logo.svg">`
 references in `index.html` to your filename).
 
-## 7. Notes
+## 9. Notes
 
 - **Photo capture / OCR** of paper marks sheets is planned for a later version
   (Excel + manual entry ship first).
