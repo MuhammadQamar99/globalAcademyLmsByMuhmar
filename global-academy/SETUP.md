@@ -184,11 +184,16 @@ After editing `config.js` later, re-drag the folder (Option A) or push a commit 
 - **Students** — add one at a time, or use Excel import for bulk.
 - **Exams** — e.g. Quiz 1 (20), Midterm (50), Final (100). Max marks applies to every subject.
 - **Marks Entry** — pick exam + class → type marks in the grid → Save.
+  - If a class has both **Biology** and **Computer** (or Computer Science), they share one
+    column. Choose the student's subject next to the mark; later exams remember it, and
+    totals count only that subject.
 - **Excel Import** — two modes:
   - **Marks sheet**: columns `Roll No, Name, <Subject1>, <Subject2>, …` — headers must match
     the subject names of that class. Download the template button pre-fills current students.
   - **Student roster**: columns `Roll No, Name` — creates missing students, updates names.
   - Accepts `.xlsx`, `.xls` and `.csv`. Empty cells keep existing marks.
+  - Biology and Computer stay separate columns in the sheet: fill only the one the student
+    takes. A student can't be given both in one exam.
 
 ### Students / parents (public pages)
 - **Results** — search by name or roll number; or click class chips to browse; tap a
