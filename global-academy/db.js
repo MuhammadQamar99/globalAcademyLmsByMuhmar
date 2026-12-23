@@ -224,6 +224,28 @@ const DB = (() => {
     return arr;
   }
 
+  /* Change the given columns on rows matching filters (column = value) */
+  async function update(table, filters, changes) {
+    if (mode === "cloud") {
+      const where = Object.keys(filters).map(k => k + "=eq." + filters[k]).join("&");
+      const out = await rest("/rest/v1/" + table + "?" + where, {
+        method: "PATCH",
+        headers: await headers({ "Prefer": "return=representation" }),
+        body: JSON.stringify(changes)
+      });
+      // Without a valid login the database reports success but changes 0 rows
+      if (!out || !out.length) {
+        throw new Error(await Auth.getToken()
+          ? "nothing was changed. Refresh the page and try again" : "401 not signed in");
+      }
+      return out;
+    }
+    const rows = demoDB[table].filter(row => Object.keys(filters).every(k => row[k] === filters[k]));
+    rows.forEach(row => Object.assign(row, changes));
+    saveDemo(demoDB);
+    return rows;
+  }
+
   /* Delete rows of `table` matching filters, e.g. {exam_id: 3, student_id: [1,2]}
      Scalar = eq, array = in. */
   async function removeWhere(table, filters) {
@@ -301,7 +323,7 @@ const DB = (() => {
   }
 
   return {
-    init, list, insert, upsert, removeWhere, removeById, replaceMarks, resetDemo,
+    init, list, insert, upsert, update, removeWhere, removeById, replaceMarks, resetDemo,
     get mode() { return mode; },
     get cloudBroken() { return cloudBroken; },
     configured: CLOUD_OK

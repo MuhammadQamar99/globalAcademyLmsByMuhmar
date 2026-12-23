@@ -181,8 +181,11 @@ After editing `config.js` later, re-drag the folder (Option A) or push a commit 
 - **Sign In** — open **Admin** in the menu and log in with the Supabase user you
   created in step 3. Signed-out visitors only see the login form.
 - **Classes & Subjects** — add classes, assign subjects to each class.
-- **Students** — add one at a time, or use Excel import for bulk.
+- **Students** — add one at a time, or use Excel import for bulk. **Edit** corrects a name,
+  roll number or class. If you change the class, marks move to the same subjects there;
+  you are asked before any mark without a matching subject is deleted.
 - **Exams** — e.g. Quiz 1 (20), Midterm (50), Final (100). Max marks applies to every subject.
+  **Edit** corrects the name, max marks or date.
 - **Marks Entry** — pick exam + class → type marks in the grid → Save.
   - If a class has both **Biology** and **Computer** (or Computer Science), they share one
     column. Choose the student's subject next to the mark; later exams remember it, and
