@@ -64,6 +64,57 @@
     .filter(s => s.class_id === cid)
     .sort((a, b) => String(a.roll_no).localeCompare(String(b.roll_no)));
 
+  /* ---- Biology / Computer: a student takes one of the two, never both ----
+     The student's group is read from the marks already saved, so it is picked
+     once in Marks Entry and remembered for every later exam. */
+  const subjKey = name => String(name ?? "").toLowerCase().replace(/[^a-z]+/g, " ").trim();
+  const isBio = sj => /^bio(logy)?$/.test(subjKey(sj.name));
+  const isComputer = sj =>
+    /^(cs|ict|comp|comput[a-z]*)( (sci|science|sciences|studies))?$/.test(subjKey(sj.name));
+
+  /* [biology, computer] when the class offers both, otherwise null */
+  function electivePair(cid) {
+    const subs = classSubjects(cid);
+    const bio = subs.filter(isBio), comp = subs.filter(isComputer);
+    return bio.length === 1 && comp.length === 1 ? [bio[0], comp[0]] : null;
+  }
+
+  /* Subject id of the student's group: this exam's mark first, then the most
+     recent exam's. null = not known yet. */
+  function studentElective(sid, pair, examId) {
+    const ids = pair.map(sj => sj.id);
+    const order = m => m.exam_id === examId
+      ? state.exams.length : state.exams.findIndex(e => e.id === m.exam_id);
+    const found = state.marks
+      .filter(m => m.student_id === sid && ids.includes(m.subject_id))
+      .sort((a, b) => order(b) - order(a) || Number(b.obtained) - Number(a.obtained));
+    return found.length ? found[0].subject_id : null;
+  }
+
+  /* Class subjects as columns/rows, with Biology + Computer merged into one:
+     [{ name, subjects: [one or two subjects] }] */
+  function subjectSlots(cid) {
+    const pair = electivePair(cid);
+    const slots = [];
+    classSubjects(cid).forEach(sj => {
+      if (!pair || !pair.includes(sj)) slots.push({ name: sj.name, subjects: [sj] });
+      else if (!slots.some(x => x.subjects === pair)) {
+        slots.push({ name: pair.map(x => x.name).join(" / "), subjects: pair });
+      }
+    });
+    return slots;
+  }
+
+  /* Rows of one student's marks sheet: only the elective they actually take */
+  function studentSubjects(s) {
+    return subjectSlots(s.class_id).flatMap(slot => {
+      if (slot.subjects.length === 1) return slot.subjects;
+      const taken = slot.subjects.filter(sj =>
+        state.marks.some(m => m.student_id === s.id && m.subject_id === sj.id));
+      return taken.length ? taken : [{ id: null, name: slot.name }];
+    });
+  }
+
   function studentStats(sid) {
     let obt = 0, mx = 0;
     const perSubj = {}, perExam = {};
@@ -376,7 +427,7 @@
     if (!s) { ui.studentId = null; return pageResults(); }
     const st = studentStats(s.id);
     const exams = state.exams;
-    const subjects = classSubjects(s.class_id);
+    const subjects = studentSubjects(s);
 
     const rankList = classRanking(s.class_id);
     const rank = rankList.findIndex(x => x.s.id === s.id) + 1;
@@ -864,19 +915,48 @@
 
     const exam = state.exams.find(e => e.id === ui.entryExam) || state.exams[0];
     const cid = ui.entryClass;
-    const subjects = classSubjects(cid);
+    const slots = subjectSlots(cid);
     const studs = classStudents(cid);
     const existing = new Map();
     state.marks.forEach(m => {
       if (m.exam_id === exam.id) existing.set(m.student_id + "|" + m.subject_id, m.obtained);
     });
 
-    if (!studs.length || !subjects.length) {
+    if (!studs.length || !slots.length) {
       return marksSelectsHTML(exam, cid) +
         `<div class="card"><div class="empty">${!studs.length
           ? "No students in this class — add them first."
           : "No subjects in this class — add them first."}</div></div>`;
     }
+
+    const markOf = (s, sj) => {
+      const v = existing.get(s.id + "|" + sj.id);
+      return v === undefined ? "" : fmt(v);
+    };
+    const markInput = (s, subjId, value, label) =>
+      `<input class="mark-input" type="number" min="0" max="${exam.max_marks}" step="0.5"
+        aria-label="${esc(label)} marks for ${esc(s.name)}"
+        data-sid="${s.id}" data-subj="${subjId ?? ""}" value="${value}">`;
+
+    const cellHTML = (s, slot) => {
+      if (slot.subjects.length === 1) {
+        const sj = slot.subjects[0];
+        return markInput(s, sj.id, markOf(s, sj), sj.name);
+      }
+      const chosen = studentElective(s.id, slot.subjects, exam.id);
+      const chosenSubj = slot.subjects.find(sj => sj.id === chosen);
+      const both = slot.subjects.every(sj => markOf(s, sj) !== "");
+      return `<div class="elective-cell">
+          <select class="elective-select" aria-label="${esc(slot.name)} for ${esc(s.name)}">
+            ${chosenSubj ? "" : `<option value="">Choose…</option>`}
+            ${slot.subjects.map(sj => `<option value="${sj.id}" ${sj === chosenSubj ? "selected" : ""}
+              ${both ? `data-mark="${markOf(s, sj)}"` : ""}>${esc(sj.name)}</option>`).join("")}
+          </select>
+          ${markInput(s, chosen, chosenSubj ? markOf(s, chosenSubj) : "", slot.name)}
+        </div>
+        ${both ? `<div class="elective-note">Has both: ${slot.subjects.map(sj =>
+          esc(sj.name) + " " + markOf(s, sj)).join(", ")}.<br>Only the selected one is kept on save.</div>` : ""}`;
+    };
 
     return marksSelectsHTML(exam, cid) + `
     <div class="card">
@@ -888,17 +968,13 @@
         <div class="table-wrap">
           <table class="table entry-table">
             <thead><tr><th>Roll</th><th>Student</th>
-              ${subjects.map(sj => `<th>${esc(sj.name)}</th>`).join("")}
+              ${slots.map(slot => `<th>${esc(slot.name)}</th>`).join("")}
               <th>Total</th><th>%</th></tr></thead>
             <tbody>
               ${studs.map(s => `<tr data-row>
                 <td class="strong" style="white-space:nowrap">${esc(s.roll_no)}</td>
                 <td style="white-space:nowrap">${esc(s.name)}</td>
-                ${subjects.map(sj => `<td class="center">
-                  <input class="mark-input" type="number" min="0" max="${exam.max_marks}" step="0.5"
-                    data-sid="${s.id}" data-subj="${sj.id}"
-                    value="${existing.has(s.id + "|" + sj.id) ? fmt(existing.get(s.id + "|" + sj.id)) : ""}">
-                </td>`).join("")}
+                ${slots.map(slot => `<td class="center">${cellHTML(s, slot)}</td>`).join("")}
                 <td class="row-total" data-total>—</td>
                 <td class="row-total" data-pct style="color:var(--muted)">—</td>
               </tr>`).join("")}
@@ -906,7 +982,8 @@
           </table>
         </div>
         <div class="save-bar">
-          <span class="note">Cells are validated against 0–${fmt(exam.max_marks)} before saving.</span>
+          <span class="note">Cells are validated against 0–${fmt(exam.max_marks)} before saving.
+            Total counts only the subjects you have entered.</span>
           <button class="btn gold" type="submit">Save All Marks</button>
         </div>
       </form>
@@ -933,21 +1010,18 @@
     const form = $("#marksForm");
     if (!form) return;
     const maxPer = Number((state.exams.find(e => e.id === ui.entryExam) || {}).max_marks) || 100;
-    const nSubj = $$(".mark-input:first-of-type", form).length ||
-      form.querySelectorAll("thead th").length - 4;
     const rows = $$("tr[data-row]", form);
-    const subjCount = Math.max(0, form.querySelectorAll("thead th").length - 4);
 
     function recalc(row) {
-      let total = 0, filled = false;
+      let total = 0, filled = 0;
       $$(".mark-input", row).forEach(inp => {
         const v = parseFloat(inp.value);
-        if (!isNaN(v)) { total += v; filled = true; }
+        if (!isNaN(v)) { total += v; filled++; }
       });
       const t = row.querySelector("[data-total]");
       const p = row.querySelector("[data-pct]");
       if (!filled) { t.textContent = "—"; p.textContent = "—"; p.style.color = "var(--muted)"; return; }
-      const maxT = maxPer * subjCount;
+      const maxT = maxPer * filled;   // same rule as the saved results
       const pct = maxT ? Math.round(total / maxT * 1000) / 10 : 0;
       t.textContent = fmt(total) + "/" + fmt(maxT);
       p.textContent = pct + "%";
@@ -963,6 +1037,16 @@
           recalc(row);
         });
       });
+      $$(".elective-select", row).forEach(sel => {
+        sel.addEventListener("change", () => {
+          const inp = sel.parentElement.querySelector(".mark-input");
+          inp.dataset.subj = sel.value;
+          sel.style.borderColor = "";
+          const saved = sel.selectedOptions[0].dataset.mark;
+          if (saved !== undefined) inp.value = saved;
+          recalc(row);
+        });
+      });
       recalc(row);
     });
   }
@@ -974,10 +1058,12 @@
     const max = Number(exam.max_marks);
     const rows = [];
     const errors = [];
+    const noGroup = [];
 
     $$(".mark-input", form).forEach(inp => {
       const raw = inp.value.trim();
       if (raw === "") return;
+      if (!inp.dataset.subj) { noGroup.push(inp); return; }
       const v = Number(raw);
       if (isNaN(v) || v < 0 || v > max) {
         errors.push(`${inp.dataset.subj}: ${raw}`);
@@ -993,6 +1079,16 @@
 
     if (errors.length) {
       toast("Invalid marks: " + errors.slice(0, 3).join(", ") + (errors.length > 3 ? "…" : ""), "error");
+      return;
+    }
+
+    if (noGroup.length) {
+      const sel = inp => inp.parentElement.querySelector(".elective-select");
+      noGroup.forEach(inp => { sel(inp).style.borderColor = "var(--red)"; });
+      sel(noGroup[0]).focus();
+      const names = noGroup.map(inp => stuMap().get(Number(inp.dataset.sid)).name);
+      toast(`Not saved. Choose ${electivePair(cid).map(sj => sj.name).join(" or ")} for: ` +
+        names.slice(0, 3).join(", ") + (names.length > 3 ? ` and ${names.length - 3} more` : ""), "error");
       return;
     }
 
@@ -1234,6 +1330,7 @@
     const existingByRoll = new Map(
       classStudents(cid).map(s => [String(s.roll_no).trim().toLowerCase(), s]));
 
+    const pair = electivePair(cid);
     const out = [];
     const errors = [];
     let newStudents = 0, validCells = 0, skipped = 0;
@@ -1261,6 +1358,18 @@
           }
           cells[subjId] = v; validCells++;
         });
+
+        // Biology / Computer: never leave a student with both in one exam
+        const given = pair ? pair.filter(sj => cells[sj.id] !== undefined) : [];
+        const other = given.length === 1 ? pair.find(sj => sj !== given[0]) : null;
+        const clash = other && st && state.marks.some(m =>
+          m.student_id === st.id && m.exam_id === exam.id && m.subject_id === other.id);
+        if (given.length === 2 || clash) {
+          errors.push(clash
+            ? `Row ${ri + 2}: ${given[0].name} skipped, ${st.name} already has a ${other.name} mark in this exam (change it in Marks Entry)`
+            : `Row ${ri + 2}: has both ${pair[0].name} and ${pair[1].name}, both skipped (keep only the student's own subject)`);
+          given.forEach(sj => { delete cells[sj.id]; validCells--; skipped++; });
+        }
       }
 
       if (roll && !isNew && !name && kind === "roster") issue = "no name";

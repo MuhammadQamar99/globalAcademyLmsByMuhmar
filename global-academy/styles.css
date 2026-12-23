@@ -534,6 +534,15 @@ table.table { width: 100%; border-collapse: collapse; }
 .mark-input::-webkit-outer-spin-button, .mark-input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
 .mark-input[type=number] { -moz-appearance: textfield; appearance: textfield; }
 
+.elective-cell { display: inline-flex; gap: 6px; align-items: center; }
+.elective-select {
+  width: auto; padding: 7px 6px;
+  border: 1px solid #d4dbe6; border-radius: 8px;
+  background: #fff; font-size: 13px; font-family: inherit;
+}
+.elective-select:focus { outline: none; border-color: var(--blue); box-shadow: 0 0 0 3px rgba(29, 95, 168, .15); }
+.elective-note { margin-top: 4px; font-size: 11.5px; line-height: 1.4; color: var(--red); }
+
 .entry-table td { padding: 6px 8px; }
 .entry-table th { padding: 9px 8px; text-align: center; }
 .entry-table th:first-child, .entry-table td:first-child { text-align: left; padding-left: 14px; }
