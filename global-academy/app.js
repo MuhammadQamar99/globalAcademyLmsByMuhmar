@@ -28,12 +28,12 @@
     .map(w => w[0]).slice(0, 2).join("").toUpperCase();
 
   /* ---------------- state ---------------- */
-  const state = { classes: [], subjects: [], students: [], exams: [], marks: [], subjectMax: new Map(), subjectMaxReady: true, parentContacts: [], parentContactError: "", ready: false };
+  const state = { classes: [], subjects: [], students: [], exams: [], marks: [], subjectMax: new Map(), subjectMaxReady: true, examClassReady: true, parentContacts: [], parentContactError: "", ready: false };
   const ui = {
     search: "", studentId: null, classFilter: "", lbClass: "",
     adminTab: "org", entryExam: "", entryClass: "",
     editStudent: null, editExam: null,
-    importMode: "marks", preview: null
+    importMode: "marks", impClass: "", impExam: "", preview: null
   };
 
   async function loadAll() {
@@ -51,6 +51,8 @@
     state.subjects = subjects;
     state.students = students;
     state.exams = exams.sort((a, b) => String(a.exam_date || "").localeCompare(String(b.exam_date || "")));
+    // Optional column: without it every exam is for all classes
+    state.examClassReady = DB.mode !== "cloud" || !exams.length || "class_id" in exams[0];
     state.marks = marks;
     state.subjectMaxReady = subjectMax !== null;
     state.subjectMax = new Map((subjectMax || []).map(x => [x.exam_id + "|" + x.subject_id, Number(x.max_marks)]));
@@ -72,6 +74,18 @@
   const classStudents = cid => state.students
     .filter(s => s.class_id === cid)
     .sort((a, b) => String(a.roll_no).localeCompare(String(b.roll_no)));
+
+  /* Exams for a class: its own, those for all classes, and any its students
+     already have marks in (so saved marks never become invisible) */
+  function examsFor(cid) {
+    const ids = new Set(classStudents(cid).map(s => s.id));
+    const marked = new Set(state.marks.filter(m => ids.has(m.student_id)).map(m => m.exam_id));
+    return state.exams.filter(e => e.class_id == null || e.class_id === cid || marked.has(e.id));
+  }
+
+  const examOptions = (exams, selected) => exams.map(e =>
+    `<option value="${e.id}" ${e.id === selected ? "selected" : ""}>${esc(e.name)} (max ${fmt(e.max_marks)})</option>`).join("") ||
+    `<option value="">No exams for this class</option>`;
 
   /* Max marks of one subject in an exam: its own if set, else the exam's */
   const maxOf = (exam, subjectId) =>
@@ -439,7 +453,8 @@
     const s = state.students.find(x => x.id === sid);
     if (!s) { ui.studentId = null; return pageResults(); }
     const st = studentStats(s.id);
-    const exams = state.exams;
+    const exams = state.exams.filter(e => e.class_id == null || e.class_id === s.class_id ||
+      state.marks.some(m => m.student_id === s.id && m.exam_id === e.id));
     const subjects = studentSubjects(s);
 
     const rankList = classRanking(s.class_id);
@@ -781,7 +796,7 @@
               <td style="text-align:right">
                 <button class="btn-link" data-act="pick-class" data-id="${c.id}">Subjects →</button>
                 <button class="btn-link danger" data-act="del-class" data-id="${c.id}"
-                  onclick="return confirm('Delete ${esc(c.name)} with ALL its students and marks?')">Delete</button>
+                  onclick="return confirm('Delete ${esc(c.name)} with ALL its students, marks and exams made only for it?')">Delete</button>
               </td></tr>`).join("") ||
               `<tr><td colspan="4" class="empty">No classes yet — add one above.</td></tr>`}
           </tbody></table></div>
@@ -939,16 +954,23 @@
                    required placeholder="50" style="min-width:130px" value="${ed ? Number(ed.max_marks) : ""}"></div>
           <div class="field"><label>Date (optional)</label>
             <input class="input" name="exam_date" type="date" style="min-width:150px" value="${ed ? esc(ed.exam_date) : ""}"></div>
+          ${state.examClassReady ? `<div class="field"><label>For</label>
+            <select class="input" name="class_id">
+              <option value="">All classes</option>
+              ${state.classes.map(c => `<option value="${c.id}" ${ed && ed.class_id === c.id ? "selected" : ""}>${esc(c.name)} only</option>`).join("")}
+            </select></div>` : ""}
           <button class="btn" type="submit">${ed ? "Save Changes" : "Add Exam"}</button>
           ${ed ? `<button class="btn btn-ghost" type="button" data-act="cancel-edit">Cancel</button>` : ""}
         </form>
+        ${state.examClassReady ? "" : `<div class="card-note" style="margin-top:12px">To make an exam for one class only,
+          first run the script in SETUP.md, section 6, in Supabase.</div>`}
       </div>
     </div>
 
     <div class="card">
       <div class="card-head"><h3>Exam Register</h3><span class="card-note">${state.exams.length} exams</span></div>
       <div class="table-wrap"><table class="table">
-        <thead><tr><th>Exam</th><th>Date</th><th class="num">Max</th>
+        <thead><tr><th>Exam</th><th>Class</th><th>Date</th><th class="num">Max</th>
           <th class="num">Entries</th><th class="num">Average</th><th></th></tr></thead>
         <tbody>
           ${state.exams.map(ex => {
@@ -960,6 +982,8 @@
             const avg = mx ? Math.round(1000 * o / mx) / 10 : null;
             return `<tr>
               <td class="strong">${esc(ex.name)}</td>
+              <td>${ex.class_id == null ? `<span class="badge gray">All classes</span>`
+                : `<span class="badge blue">${esc(className(ex.class_id))}</span>`}</td>
               <td>${esc(ex.exam_date || "—")}</td>
               <td class="num">${fmt(ex.max_marks)}${differs ? `<div style="font-size:11.5px;color:var(--muted)">some differ</div>` : ""}</td>
               <td class="num">${ms.length}</td>
@@ -970,7 +994,7 @@
                 <button class="btn-link danger" data-act="del-exam" data-id="${ex.id}"
                   onclick="return confirm('Delete ${esc(ex.name)} and all its marks?')">Delete</button>
               </td></tr>`;
-          }).join("") || `<tr><td colspan="6" class="empty">No exams yet — add one above.</td></tr>`}
+          }).join("") || `<tr><td colspan="7" class="empty">No exams yet — add one above.</td></tr>`}
         </tbody></table></div>
     </div>`;
   }
@@ -981,11 +1005,15 @@
       return `<div class="card"><div class="empty">Add at least one class and one exam first
         (see the Classes &amp; Subjects and Exams tabs).</div></div>`;
     }
-    if (!ui.entryExam) ui.entryExam = state.exams[0].id;
-    if (!ui.entryClass) ui.entryClass = state.classes[0].id;
-
-    const exam = state.exams.find(e => e.id === ui.entryExam) || state.exams[0];
+    if (!state.classes.some(c => c.id === ui.entryClass)) ui.entryClass = state.classes[0].id;
     const cid = ui.entryClass;
+    const exams = examsFor(cid);
+    const exam = exams.find(e => e.id === ui.entryExam) || exams[0];
+    if (!exam) {
+      return marksSelectsHTML(null, cid) + `<div class="card"><div class="empty">No exams for ${esc(className(cid))} yet.
+        Add one in the Exams tab.</div></div>`;
+    }
+    ui.entryExam = exam.id;
     const slots = subjectSlots(cid);
     const studs = classStudents(cid);
     const existing = new Map();
@@ -1074,15 +1102,12 @@
   function marksSelectsHTML(exam, cid) {
     return `<div class="card"><div class="card-body">
       <div class="toolbar">
-        <div class="field"><label>Exam</label>
-          <select class="input" data-change="entry-exam">
-            ${state.exams.map(e => `<option value="${e.id}" ${e.id === exam.id ? "selected" : ""}>
-              ${esc(e.name)} (max ${fmt(e.max_marks)})</option>`).join("")}
-          </select></div>
         <div class="field"><label>Class</label>
           <select class="input" data-change="entry-class">
             ${state.classes.map(c => `<option value="${c.id}" ${c.id === cid ? "selected" : ""}>${esc(c.name)}</option>`).join("")}
           </select></div>
+        <div class="field"><label>Exam</label>
+          <select class="input" data-change="entry-exam">${examOptions(examsFor(cid), exam && exam.id)}</select></div>
       </div>
     </div></div>`;
   }
@@ -1225,8 +1250,9 @@
     const mode = ui.importMode;
     const p = ui.preview;
 
-    const classOpts = state.classes.map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join("");
-    const examOpts = state.exams.map(e => `<option value="${e.id}">${esc(e.name)} (max ${fmt(e.max_marks)})</option>`).join("");
+    if (!state.classes.some(c => c.id === ui.impClass)) ui.impClass = state.classes.length ? state.classes[0].id : "";
+    const classOpts = state.classes.map(c =>
+      `<option value="${c.id}" ${c.id === ui.impClass ? "selected" : ""}>${esc(c.name)}</option>`).join("");
 
     return `
     <div class="tabs" style="margin-bottom:14px">
@@ -1244,7 +1270,7 @@
           <div class="field"><label>Class</label>
             <select class="input" id="impClass">${classOpts || `<option value="">Add a class first</option>`}</select></div>
           ${mode === "marks" ? `<div class="field"><label>Exam</label>
-            <select class="input" id="impExam">${examOpts || `<option value="">Add an exam first</option>`}</select></div>` : ""}
+            <select class="input" id="impExam">${examOptions(examsFor(ui.impClass), ui.impExam)}</select></div>` : ""}
         </div>
 
         <div class="drop-zone" id="dropZone">
@@ -1666,7 +1692,11 @@
     if (act === "template") { downloadTemplate(); return; }
     if (act === "cancel-import") { ui.preview = null; route(); return; }
     if (act === "confirm-import") { await confirmImport(); return; }
-    if (act === "goto-entry") { ui.entryExam = id; ui.adminTab = "marks"; route(); return; }
+    if (act === "goto-entry") {
+      const ex = examMap().get(id);
+      if (ex && ex.class_id != null) ui.entryClass = ex.class_id;
+      ui.entryExam = id; ui.adminTab = "marks"; route(); return;
+    }
     if (act === "pick-class") { ui.adminTab = "org"; route(); return; }
     if (act === "signout") {
       await Auth.signOut();
@@ -1750,17 +1780,31 @@
         const dt = form.elements.exam_date.value || null;   // the date column rejects ""
         if (!name || !(max > 0)) return;
         const editId = Number(form.elements.edit_id.value);
+        const row = { name, max_marks: max, exam_date: dt };
+        if (form.elements.class_id) row.class_id = Number(form.elements.class_id.value) || null;
         if (editId) {
+          // Limiting an exam to one class must not hide marks other classes already have in it
+          if (row.class_id && row.class_id !== examMap().get(editId).class_id) {
+            const stu = stuMap();
+            const others = new Set(state.marks.filter(m => m.exam_id === editId)
+              .map(m => stu.get(m.student_id)).filter(s => s && s.class_id !== row.class_id)
+              .map(s => className(s.class_id)));
+            if (others.size) {
+              toast(`Not saved. ${[...others].join(", ")} already has marks in this exam, so it can't be for ${className(row.class_id)} only`, "error");
+              return;
+            }
+          }
           const top = Math.max(0, ...state.marks
             .filter(m => m.exam_id === editId && !state.subjectMax.has(editId + "|" + m.subject_id)).map(m => Number(m.obtained)));
           if (max < top) {
             toast(`Max marks can't be less than ${fmt(top)}, the highest mark already saved with this max`, "error"); return;
           }
-          await DB.update("exams", { id: editId }, { name, max_marks: max, exam_date: dt });
+          await DB.update("exams", { id: editId }, row);
           ui.editExam = null;
           toast(`Exam “${name}” updated`, "success");
         } else {
-          await DB.insert("exams", { name, max_marks: max, exam_date: dt });
+          if (!row.class_id) delete row.class_id;
+          await DB.insert("exams", row);
           toast(`Exam “${name}” added`, "success");
         }
       } else if (form.id === "marksForm") {
@@ -1771,6 +1815,10 @@
     } catch (e) {
       if (form.id === "parentContactForm" && /parent_contacts|schema cache|does not exist/i.test(e.message || "")) {
         toast("Setup required: run the parent_contacts SQL migration in global-academy/SETUP.md using Supabase SQL Editor, then retry.", "error");
+        return;
+      }
+      if (form.id === "examForm" && /class_id/.test(e.message || "")) {
+        toast("Setup required: run the script in SETUP.md, section 6, in Supabase, then refresh this page.", "error");
         return;
       }
       if (authFail(e)) return;
@@ -1786,6 +1834,12 @@
       route();
       return;
     }
+    if (ev.target.id === "impClass") {
+      ui.impClass = Number(ev.target.value);
+      const examSel = $("#impExam");
+      if (examSel) examSel.innerHTML = examOptions(examsFor(ui.impClass), ui.impExam);
+    }
+    if (ev.target.id === "impExam") ui.impExam = Number(ev.target.value);
     if (ev.target.id === "fileInput" && ev.target.files.length) {
       await handleFile(ev.target.files[0]);
       ev.target.value = "";

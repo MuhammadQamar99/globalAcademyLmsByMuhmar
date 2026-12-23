@@ -279,6 +279,8 @@ const DB = (() => {
       demoDB.subjects = demoDB.subjects.filter(s => s.class_id !== id);
       demoDB.marks = demoDB.marks.filter(m =>
         !classStudents.includes(m.student_id) && !classSubjects.includes(m.subject_id));
+      demoDB.exams = demoDB.exams.filter(e => e.class_id !== id);
+      demoDB.marks = demoDB.marks.filter(m => demoDB.exams.some(e => e.id === m.exam_id));
     }
     if (table === "students") {
       demoDB.marks = demoDB.marks.filter(m => m.student_id !== id);
