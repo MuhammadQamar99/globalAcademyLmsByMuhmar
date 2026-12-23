@@ -32,6 +32,7 @@
   const ui = {
     search: "", studentId: null, classFilter: "", lbClass: "",
     adminTab: "org", entryExam: "", entryClass: "",
+    editStudent: null, editExam: null,
     importMode: "marks", preview: null
   };
 
@@ -471,6 +472,7 @@
             <div class="student-meta">${esc(s.roll_no)} · ${esc(className(s.class_id))}</div>
           </div>
           ${st.pct != null ? `<span class="badge ${gradeCls(st.grade)}" style="font-size:15px;padding:6px 16px">${st.grade}</span>` : ""}
+          ${Auth.isSignedIn() ? `<button class="btn btn-ghost btn-sm" data-act="edit-student" data-id="${s.id}">Edit</button>` : ""}
         </div>
         <div class="stat-strip">
           <div class="stat-pill"><div class="k">Overall</div>
@@ -809,23 +811,26 @@
       .slice()
       .sort((a, b) => String(a.roll_no).localeCompare(String(b.roll_no)))
       .slice(0, 200);
+    const ed = state.students.find(s => s.id === ui.editStudent);
 
     return `
     <div class="card">
-      <div class="card-head"><h3>Add Student</h3>
-        <span class="card-note">or bulk-add from the Excel Import tab</span></div>
+      <div class="card-head"><h3>${ed ? `Edit Student: ${esc(ed.name)}` : "Add Student"}</h3>
+        <span class="card-note">${ed ? "If you change the class, their marks move with them" : "or bulk-add from the Excel Import tab"}</span></div>
       <div class="card-body">
         <form id="studentForm" class="toolbar">
+          <input type="hidden" name="edit_id" value="${ed ? ed.id : ""}">
           <div class="field"><label>Class</label>
             <select class="input" name="class_id" required>
-              ${state.classes.map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join("") ||
+              ${state.classes.map(c => `<option value="${c.id}" ${ed && ed.class_id === c.id ? "selected" : ""}>${esc(c.name)}</option>`).join("") ||
                 `<option value="" disabled selected>Add a class first</option>`}
             </select></div>
           <div class="field"><label>Roll no</label>
-            <input class="input" name="roll_no" required placeholder="GA-911" maxlength="30"></div>
+            <input class="input" name="roll_no" required placeholder="GA-911" maxlength="30" value="${ed ? esc(ed.roll_no) : ""}"></div>
           <div class="field"><label>Full name</label>
-            <input class="input" name="name" required placeholder="Student name" maxlength="80"></div>
-          <button class="btn" type="submit" ${state.classes.length ? "" : "disabled"}>Add Student</button>
+            <input class="input" name="name" required placeholder="Student name" maxlength="80" value="${ed ? esc(ed.name) : ""}"></div>
+          <button class="btn" type="submit" ${state.classes.length ? "" : "disabled"}>${ed ? "Save Changes" : "Add Student"}</button>
+          ${ed ? `<button class="btn btn-ghost" type="button" data-act="cancel-edit">Cancel</button>` : ""}
         </form>
       </div>
     </div>
@@ -847,6 +852,7 @@
               <td>${st.grade ? `<span class="badge ${gradeCls(st.grade)}">${st.grade}</span>` : "—"}</td>
               <td style="text-align:right">
                 <button class="btn-link" data-act="open-student" data-id="${s.id}">View</button>
+                <button class="btn-link" data-act="edit-student" data-id="${s.id}">Edit</button>
                 <button class="btn-link danger" data-act="del-student" data-id="${s.id}"
                   onclick="return confirm('Delete ${esc(s.name)} and all their marks?')">Delete</button>
               </td></tr>`;
@@ -856,22 +862,62 @@
     </div>`;
   }
 
+  /* Save an edited student. Marks belong to a class's subjects, so on a class
+     change they move to the same subjects of the new class.
+     Returns false when the admin cancels. */
+  async function saveStudentEdit(st, changes) {
+    const drop = [];
+    const moves = [];
+    if (changes.class_id !== st.class_id) {
+      const target = classSubjects(changes.class_id);
+      const taken = new Set(state.marks.filter(m => m.student_id === st.id).map(m => m.subject_id));
+      state.subjects.filter(sj => taken.has(sj.id) && sj.class_id !== changes.class_id).forEach(sj => {
+        const same = target.find(t => norm(t.name) === norm(sj.name)) ||
+          target.find(t => (isBio(t) && isBio(sj)) || (isComputer(t) && isComputer(sj)));
+        if (same) moves.push([sj.id, same.id]); else drop.push(sj);
+      });
+      if (drop.length) {
+        const ids = drop.map(sj => sj.id);
+        const n = state.marks.filter(m => m.student_id === st.id && ids.includes(m.subject_id)).length;
+        if (!confirm(`${className(changes.class_id)} does not have: ${drop.map(sj => sj.name).join(", ")}.\n\n` +
+          `If you move ${st.name}, ${n} saved mark${n === 1 ? "" : "s"} in ${drop.length === 1 ? "that subject" : "those subjects"} will be DELETED.\n\n` +
+          `To keep them, press Cancel and add the subject to ${className(changes.class_id)} first.`)) return false;
+      }
+    }
+    try {
+      for (const [from, to] of moves) {
+        await DB.update("marks", { student_id: st.id, subject_id: from }, { subject_id: to });
+      }
+      await DB.update("students", { id: st.id }, changes);
+      if (drop.length) {
+        await DB.removeWhere("marks", { student_id: st.id, subject_id: drop.map(sj => sj.id) });
+      }
+    } catch (e) {
+      await loadAll();   // some steps may have been saved, so a retry must start from fresh data
+      throw e;
+    }
+    return true;
+  }
+
   /* ---- admin: exams ---- */
   function adminExams() {
+    const ed = state.exams.find(e => e.id === ui.editExam);
     return `
     <div class="card">
-      <div class="card-head"><h3>Add Exam</h3>
+      <div class="card-head"><h3>${ed ? `Edit Exam: ${esc(ed.name)}` : "Add Exam"}</h3>
         <span class="card-note">Max marks apply to every subject</span></div>
       <div class="card-body">
         <form id="examForm" class="toolbar">
+          <input type="hidden" name="edit_id" value="${ed ? ed.id : ""}">
           <div class="field"><label>Exam name</label>
-            <input class="input" name="name" required placeholder="e.g. Quiz 2" maxlength="50"></div>
+            <input class="input" name="name" required placeholder="e.g. Quiz 2" maxlength="50" value="${ed ? esc(ed.name) : ""}"></div>
           <div class="field"><label>Max marks / subject</label>
             <input class="input" name="max_marks" type="number" min="1" max="500" step="0.5"
-                   required placeholder="50" style="min-width:130px"></div>
+                   required placeholder="50" style="min-width:130px" value="${ed ? Number(ed.max_marks) : ""}"></div>
           <div class="field"><label>Date (optional)</label>
-            <input class="input" name="exam_date" type="date" style="min-width:150px"></div>
-          <button class="btn" type="submit">Add Exam</button>
+            <input class="input" name="exam_date" type="date" style="min-width:150px" value="${ed ? esc(ed.exam_date) : ""}"></div>
+          <button class="btn" type="submit">${ed ? "Save Changes" : "Add Exam"}</button>
+          ${ed ? `<button class="btn btn-ghost" type="button" data-act="cancel-edit">Cancel</button>` : ""}
         </form>
       </div>
     </div>
@@ -896,6 +942,7 @@
               <td class="num">${avg != null ? `<span class="pct ${pctCls(avg)}">${avg}%</span>` : "—"}</td>
               <td style="text-align:right">
                 <button class="btn-link" data-act="goto-entry" data-id="${ex.id}">Enter marks</button>
+                <button class="btn-link" data-act="edit-exam" data-id="${ex.id}">Edit</button>
                 <button class="btn-link danger" data-act="del-exam" data-id="${ex.id}"
                   onclick="return confirm('Delete ${esc(ex.name)} and all its marks?')">Delete</button>
               </td></tr>`;
@@ -1533,7 +1580,15 @@
     }
     if (act === "rf") { ui.classFilter = v === "" ? "" : Number(v); ui.search = ""; route(); return; }
     if (act === "lb") { ui.lbClass = v === "" ? "" : Number(v); route(); return; }
-    if (act === "tab") { ui.adminTab = v; ui.preview = null; route(); return; }
+    if (act === "tab") { ui.adminTab = v; ui.preview = null; ui.editStudent = ui.editExam = null; route(); return; }
+    if (act === "edit-student") {
+      ui.editStudent = id; ui.adminTab = "students";
+      location.hash = "#/admin";
+      route();
+      return;
+    }
+    if (act === "edit-exam") { ui.editExam = id; route(); return; }
+    if (act === "cancel-edit") { ui.editStudent = ui.editExam = null; route(); return; }
     if (act === "imode") { ui.importMode = v; ui.preview = null; route(); return; }
     if (act === "template") { downloadTemplate(); return; }
     if (act === "cancel-import") { ui.preview = null; route(); return; }
@@ -1603,18 +1658,37 @@
         const roll = form.elements.roll_no.value.trim();
         const name = form.elements.name.value.trim();
         if (!roll || !name) return;
-        if (state.students.some(s => s.class_id === cid && s.roll_no.toLowerCase() === roll.toLowerCase())) {
+        const editId = Number(form.elements.edit_id.value);
+        if (state.students.some(s => s.id !== editId && s.class_id === cid && s.roll_no.toLowerCase() === roll.toLowerCase())) {
           toast("Roll number already exists in this class", "error"); return;
         }
-        await DB.insert("students", { class_id: cid, roll_no: roll, name });
-        toast(`${name} added`, "success");
+        if (editId) {
+          const st = state.students.find(s => s.id === editId);
+          if (!await saveStudentEdit(st, { class_id: cid, roll_no: roll, name })) return;
+          ui.editStudent = null;
+          toast(`${name} updated`, "success");
+        } else {
+          await DB.insert("students", { class_id: cid, roll_no: roll, name });
+          toast(`${name} added`, "success");
+        }
       } else if (form.id === "examForm") {
         const name = form.elements.name.value.trim();
         const max = Number(form.elements.max_marks.value);
-        const dt = form.elements.exam_date.value || "";
+        const dt = form.elements.exam_date.value || null;   // the date column rejects ""
         if (!name || !(max > 0)) return;
-        await DB.insert("exams", { name, max_marks: max, exam_date: dt });
-        toast(`Exam “${name}” added`, "success");
+        const editId = Number(form.elements.edit_id.value);
+        if (editId) {
+          const top = Math.max(0, ...state.marks.filter(m => m.exam_id === editId).map(m => Number(m.obtained)));
+          if (max < top) {
+            toast(`Max marks can't be less than ${fmt(top)}, the highest mark already saved in this exam`, "error"); return;
+          }
+          await DB.update("exams", { id: editId }, { name, max_marks: max, exam_date: dt });
+          ui.editExam = null;
+          toast(`Exam “${name}” updated`, "success");
+        } else {
+          await DB.insert("exams", { name, max_marks: max, exam_date: dt });
+          toast(`Exam “${name}” added`, "success");
+        }
       } else if (form.id === "marksForm") {
         await saveMarks(form);
         return;
