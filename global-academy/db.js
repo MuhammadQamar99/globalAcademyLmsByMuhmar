@@ -67,7 +67,7 @@ const DB = (() => {
       return mu + sd * ((s - 2) / 0.5774);
     };
 
-    const db = { classes: [], subjects: [], students: [], exams: [], marks: [], seq: {} };
+    const db = { classes: [], subjects: [], students: [], exams: [], marks: [], exam_subject_max: [], seq: {} };
     const nextId = (t) => (db.seq[t] = (db.seq[t] || 0) + 1);
 
     const classDefs = [
@@ -143,7 +143,7 @@ const DB = (() => {
   function loadDemo() {
     try {
       const raw = localStorage.getItem(LS_KEY);
-      if (raw) return JSON.parse(raw);
+      if (raw) return Object.assign({ exam_subject_max: [] }, JSON.parse(raw));
     } catch (e) { /* ignore */ }
     const db = seedDemo();
     saveDemo(db);
@@ -176,7 +176,7 @@ const DB = (() => {
 
   async function list(table) {
     if (mode === "cloud") {
-      const order = table === "parent_contacts" ? "" : "&order=id";
+      const order = table === "parent_contacts" || table === "exam_subject_max" ? "" : "&order=id";
       return rest("/rest/v1/" + table + "?select=*" + order);
     }
     return (demoDB[table] || []).map(r => Object.assign({}, r));
@@ -290,6 +290,8 @@ const DB = (() => {
       demoDB.marks = demoDB.marks.filter(m => m.exam_id !== id);
     }
     demoDB[table] = demoDB[table].filter(r => r.id !== id);
+    demoDB.exam_subject_max = demoDB.exam_subject_max.filter(x =>
+      demoDB.exams.some(e => e.id === x.exam_id) && demoDB.subjects.some(s => s.id === x.subject_id));
     saveDemo(demoDB);
   }
 

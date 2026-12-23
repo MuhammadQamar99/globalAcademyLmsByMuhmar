@@ -28,7 +28,7 @@
     .map(w => w[0]).slice(0, 2).join("").toUpperCase();
 
   /* ---------------- state ---------------- */
-  const state = { classes: [], subjects: [], students: [], exams: [], marks: [], parentContacts: [], parentContactError: "", ready: false };
+  const state = { classes: [], subjects: [], students: [], exams: [], marks: [], subjectMax: new Map(), subjectMaxReady: true, parentContacts: [], parentContactError: "", ready: false };
   const ui = {
     search: "", studentId: null, classFilter: "", lbClass: "",
     adminTab: "org", entryExam: "", entryClass: "",
@@ -37,15 +37,23 @@
   };
 
   async function loadAll() {
-    const [classes, subjects, students, exams, marks] = await Promise.all([
+    const [classes, subjects, students, exams, marks, subjectMax] = await Promise.all([
       DB.list("classes"), DB.list("subjects"), DB.list("students"),
-      DB.list("exams"), DB.list("marks")
+      DB.list("exams"), DB.list("marks"),
+      // Optional table: without it every subject uses the exam's max marks.
+      // Any other failure must not pass silently, or percentages would be wrong.
+      DB.list("exam_subject_max").catch(e => {
+        if (/schema cache|does not exist/i.test(e.message || "")) return null;
+        throw e;
+      })
     ]);
     state.classes = classes;
     state.subjects = subjects;
     state.students = students;
     state.exams = exams.sort((a, b) => String(a.exam_date || "").localeCompare(String(b.exam_date || "")));
     state.marks = marks;
+    state.subjectMaxReady = subjectMax !== null;
+    state.subjectMax = new Map((subjectMax || []).map(x => [x.exam_id + "|" + x.subject_id, Number(x.max_marks)]));
     state.parentContacts = [];
     state.parentContactError = "";
     if (Auth.isSignedIn() && DB.mode === "cloud") {
@@ -64,6 +72,10 @@
   const classStudents = cid => state.students
     .filter(s => s.class_id === cid)
     .sort((a, b) => String(a.roll_no).localeCompare(String(b.roll_no)));
+
+  /* Max marks of one subject in an exam: its own if set, else the exam's */
+  const maxOf = (exam, subjectId) =>
+    state.subjectMax.get(exam.id + "|" + subjectId) ?? Number(exam.max_marks);
 
   /* ---- Biology / Computer: a student takes one of the two, never both ----
      The student's group is read from the marks already saved, so it is picked
@@ -123,7 +135,7 @@
       if (m.student_id !== sid) continue;
       const ex = state.exams.find(e => e.id === m.exam_id);
       if (!ex) continue;
-      const o = Number(m.obtained), x = Number(ex.max_marks);
+      const o = Number(m.obtained), x = maxOf(ex, m.subject_id);
       obt += o; mx += x;
       const ps = perSubj[m.subject_id] || (perSubj[m.subject_id] = { obt: 0, mx: 0 });
       ps.obt += o; ps.mx += x;
@@ -146,7 +158,7 @@
     for (const m of state.marks) {
       const ex = state.exams.find(e => e.id === m.exam_id);
       if (!ex) continue;
-      obt += Number(m.obtained); mx += Number(ex.max_marks);
+      obt += Number(m.obtained); mx += maxOf(ex, m.subject_id);
     }
     const withMarks = state.students.filter(s => studentStats(s.id).pct != null);
     const passed = withMarks.filter(s => studentStats(s.id).pct >= 50).length;
@@ -167,7 +179,7 @@
       const ex = em.get(m.exam_id), sj = sm.get(m.subject_id);
       if (!ex || !sj) continue;
       const e = map.get(sj.name) || { name: sj.name, obt: 0, mx: 0, n: 0 };
-      e.obt += Number(m.obtained); e.mx += Number(ex.max_marks); e.n++;
+      e.obt += Number(m.obtained); e.mx += maxOf(ex, m.subject_id); e.n++;
       map.set(sj.name, e);
     }
     return Array.from(map.values())
@@ -440,8 +452,9 @@
         const m = state.marks.find(m => m.student_id === s.id && m.exam_id === ex.id && m.subject_id === sj.id);
         if (!m) return { empty: true };
         const v = Number(m.obtained);
-        o += v; mx += Number(ex.max_marks);
-        return { v, max: ex.max_marks, pct: Math.round(1000 * v / ex.max_marks) / 10 };
+        const max = maxOf(ex, sj.id);
+        o += v; mx += max;
+        return { v, max, pct: Math.round(1000 * v / max) / 10 };
       });
       const pct = mx ? Math.round(1000 * o / mx) / 10 : null;
       return { name: sj.name, cells, o, mx, pct, grade: gradeOf(pct) };
@@ -554,11 +567,11 @@
     const rows = recent.map(m => {
       const ex = state.exams.find(e => e.id === m.exam_id);
       const subject = state.subjects.find(s => s.id === m.subject_id);
-      const max = Number(ex.max_marks) || 0;
+      const max = maxOf(ex, m.subject_id) || 0;
       return `<tr><td>${esc(ex.exam_date || "—")}</td><td>${esc(ex.name)}</td><td>${esc(subject ? subject.name : "—")}</td><td>${fmt(m.obtained)} / ${fmt(max)}</td><td>${max ? (100 * Number(m.obtained) / max).toFixed(1) : "—"}%</td></tr>`;
     }).join("");
     const obtained = recent.reduce((sum, m) => sum + Number(m.obtained || 0), 0);
-    const maximum = recent.reduce((sum, m) => { const e = state.exams.find(x => x.id === m.exam_id); return sum + Number(e ? e.max_marks : 0); }, 0);
+    const maximum = recent.reduce((sum, m) => { const e = state.exams.find(x => x.id === m.exam_id); return sum + (e ? maxOf(e, m.subject_id) : 0); }, 0);
     const pct = maximum ? (100 * obtained / maximum).toFixed(1) + "%" : "No results";
     const report = window.open("", "_blank", "width=900,height=700");
     if (!report) { toast("Allow pop-ups to preview the report", "error"); return; }
@@ -884,6 +897,16 @@
           `To keep them, press Cancel and add the subject to ${className(changes.class_id)} first.`)) return false;
       }
     }
+    for (const [from, to] of moves) {
+      const over = state.marks.find(m => m.student_id === st.id && m.subject_id === from &&
+        Number(m.obtained) > maxOf(examMap().get(m.exam_id), to));
+      if (over) {
+        const ex = examMap().get(over.exam_id);
+        toast(`Not moved. ${st.name} has ${fmt(over.obtained)} in ${subjMap().get(from).name} (${ex.name}), ` +
+          `but the max in ${className(changes.class_id)} is ${fmt(maxOf(ex, to))}`, "error");
+        return false;
+      }
+    }
     try {
       for (const [from, to] of moves) {
         await DB.update("marks", { student_id: st.id, subject_id: from }, { subject_id: to });
@@ -905,7 +928,7 @@
     return `
     <div class="card">
       <div class="card-head"><h3>${ed ? `Edit Exam: ${esc(ed.name)}` : "Add Exam"}</h3>
-        <span class="card-note">Max marks apply to every subject</span></div>
+        <span class="card-note">To give one subject a different max, use the “Out of” row in Marks Entry</span></div>
       <div class="card-body">
         <form id="examForm" class="toolbar">
           <input type="hidden" name="edit_id" value="${ed ? ed.id : ""}">
@@ -931,13 +954,14 @@
           ${state.exams.map(ex => {
             const ms = state.marks.filter(m => m.exam_id === ex.id);
             let o = 0;
-            ms.forEach(m => o += Number(m.obtained));
-            const mx = ms.length * Number(ex.max_marks);
+            let mx = 0;
+            ms.forEach(m => { o += Number(m.obtained); mx += maxOf(ex, m.subject_id); });
+            const differs = state.subjects.some(sj => maxOf(ex, sj.id) !== Number(ex.max_marks));
             const avg = mx ? Math.round(1000 * o / mx) / 10 : null;
             return `<tr>
               <td class="strong">${esc(ex.name)}</td>
               <td>${esc(ex.exam_date || "—")}</td>
-              <td class="num">${fmt(ex.max_marks)}</td>
+              <td class="num">${fmt(ex.max_marks)}${differs ? `<div style="font-size:11.5px;color:var(--muted)">some differ</div>` : ""}</td>
               <td class="num">${ms.length}</td>
               <td class="num">${avg != null ? `<span class="pct ${pctCls(avg)}">${avg}%</span>` : "—"}</td>
               <td style="text-align:right">
@@ -981,7 +1005,7 @@
       return v === undefined ? "" : fmt(v);
     };
     const markInput = (s, subjId, value, label) =>
-      `<input class="mark-input" type="number" min="0" max="${exam.max_marks}" step="0.5"
+      `<input class="mark-input" type="number" min="0" max="${maxOf(exam, subjId)}" step="0.5"
         aria-label="${esc(label)} marks for ${esc(s.name)}"
         data-sid="${s.id}" data-subj="${subjId ?? ""}" value="${value}">`;
 
@@ -1005,10 +1029,19 @@
           esc(sj.name) + " " + markOf(s, sj)).join(", ")}.<br>Only the selected one is kept on save.</div>` : ""}`;
     };
 
+    const maxRow = () => `<tr class="max-row">
+      <td></td><td class="strong">Out of</td>
+      ${slots.map(slot => `<td class="center">${slot.subjects.map(sj => `<label>
+        ${slot.subjects.length > 1 ? `<span>${esc(sj.name)}</span>` : ""}
+        <input class="max-input" type="number" min="0.5" max="500" step="0.5" data-subj="${sj.id}"
+          aria-label="Max marks for ${esc(sj.name)}" placeholder="${Number(exam.max_marks)}"
+          value="${maxOf(exam, sj.id)}"></label>`).join("")}</td>`).join("")}
+      <td></td><td></td></tr>`;
+
     return marksSelectsHTML(exam, cid) + `
     <div class="card">
       <div class="card-head"><h3>${esc(exam.name)} — ${esc(className(cid))}</h3>
-        <span class="card-note">Max ${fmt(exam.max_marks)} per subject · ${studs.length} students · leave empty to clear</span></div>
+        <span class="card-note">${state.subjectMaxReady ? "Change “Out of” if a subject has different max marks" : `Max ${fmt(exam.max_marks)} per subject`} · ${studs.length} students · leave empty to clear</span></div>
       <form id="marksForm">
         <input type="hidden" name="exam_id" value="${exam.id}">
         <input type="hidden" name="class_id" value="${cid}">
@@ -1018,6 +1051,7 @@
               ${slots.map(slot => `<th>${esc(slot.name)}</th>`).join("")}
               <th>Total</th><th>%</th></tr></thead>
             <tbody>
+              ${state.subjectMaxReady ? maxRow() : ""}
               ${studs.map(s => `<tr data-row>
                 <td class="strong" style="white-space:nowrap">${esc(s.roll_no)}</td>
                 <td style="white-space:nowrap">${esc(s.name)}</td>
@@ -1029,8 +1063,8 @@
           </table>
         </div>
         <div class="save-bar">
-          <span class="note">Cells are validated against 0–${fmt(exam.max_marks)} before saving.
-            Total counts only the subjects you have entered.</span>
+          <span class="note">Total counts only the subjects you have entered.${state.subjectMaxReady ? "" :
+            " To set different max marks per subject, first run the script in SETUP.md, section 5, in Supabase."}</span>
           <button class="btn gold" type="submit">Save All Marks</button>
         </div>
       </form>
@@ -1056,33 +1090,53 @@
   function wireMarksGrid() {
     const form = $("#marksForm");
     if (!form) return;
-    const maxPer = Number((state.exams.find(e => e.id === ui.entryExam) || {}).max_marks) || 100;
+    const exam = state.exams.find(e => e.id === Number(form.elements.exam_id.value));
     const rows = $$("tr[data-row]", form);
 
     function recalc(row) {
-      let total = 0, filled = 0;
+      let total = 0, maxT = 0, filled = false;
       $$(".mark-input", row).forEach(inp => {
         const v = parseFloat(inp.value);
-        if (!isNaN(v)) { total += v; filled++; }
+        if (!isNaN(v)) { total += v; maxT += Number(inp.max); filled = true; }   // same rule as the saved results
       });
       const t = row.querySelector("[data-total]");
       const p = row.querySelector("[data-pct]");
       if (!filled) { t.textContent = "—"; p.textContent = "—"; p.style.color = "var(--muted)"; return; }
-      const maxT = maxPer * filled;   // same rule as the saved results
       const pct = maxT ? Math.round(total / maxT * 1000) / 10 : 0;
       t.textContent = fmt(total) + "/" + fmt(maxT);
       p.textContent = pct + "%";
       p.style.color = pct >= 50 ? "var(--green)" : "var(--red)";
     }
 
+    function flagRange(inp) {
+      const v = parseFloat(inp.value);
+      inp.style.borderColor = (!isNaN(v) && (v < 0 || v > Number(inp.max))) ? "var(--red)" : "";
+    }
+
+    /* Max now typed in the "Out of" row; empty = the exam's max */
+    function typedMax(subjId) {
+      const inp = form.querySelector(`.max-input[data-subj="${subjId}"]`);
+      return (inp && Number(inp.value)) || Number(exam.max_marks);
+    }
+
+    /* Before Biology / Computer is chosen, allow the higher of the two */
+    function syncMax(inp) {
+      const ids = inp.dataset.subj ? [inp.dataset.subj]
+        : $$("option", inp.parentElement).map(o => o.value).filter(Boolean);
+      inp.max = Math.max(...ids.map(typedMax));
+      flagRange(inp);
+    }
+
+    $$(".max-input", form).forEach(mi => {
+      mi.addEventListener("input", () => {
+        rows.forEach(row => { $$(".mark-input", row).forEach(syncMax); recalc(row); });
+      });
+    });
+
     rows.forEach(row => {
       $$(".mark-input", row).forEach(inp => {
-        inp.addEventListener("input", () => {
-          const max = Number(inp.getAttribute("max"));
-          const v = parseFloat(inp.value);
-          inp.style.borderColor = (!isNaN(v) && (v < 0 || v > max)) ? "var(--red)" : "";
-          recalc(row);
-        });
+        syncMax(inp);
+        inp.addEventListener("input", () => { flagRange(inp); recalc(row); });
       });
       $$(".elective-select", row).forEach(sel => {
         sel.addEventListener("change", () => {
@@ -1091,6 +1145,7 @@
           sel.style.borderColor = "";
           const saved = sel.selectedOptions[0].dataset.mark;
           if (saved !== undefined) inp.value = saved;
+          syncMax(inp);
           recalc(row);
         });
       });
@@ -1102,9 +1157,20 @@
     const examId = Number(form.elements.exam_id.value);
     const cid = Number(form.elements.class_id.value);
     const exam = state.exams.find(e => e.id === examId);
-    const max = Number(exam.max_marks);
     const rows = [];
     const errors = [];
+
+    // Max marks per subject: only values that differ from the exam's are stored
+    const maxes = new Map(), setMax = [], clearMax = [];
+    $$(".max-input", form).forEach(inp => {
+      const subjId = Number(inp.dataset.subj);
+      const v = inp.value.trim() === "" ? Number(exam.max_marks) : Number(inp.value);
+      if (!(v > 0)) errors.push(`${subjMap().get(subjId).name} max ${inp.value}`);
+      maxes.set(subjId, v);
+      if (v === maxOf(exam, subjId)) return;
+      if (v === Number(exam.max_marks)) clearMax.push(subjId);
+      else setMax.push({ exam_id: examId, subject_id: subjId, max_marks: v });
+    });
     const noGroup = [];
 
     $$(".mark-input", form).forEach(inp => {
@@ -1112,8 +1178,10 @@
       if (raw === "") return;
       if (!inp.dataset.subj) { noGroup.push(inp); return; }
       const v = Number(raw);
+      const subjId = Number(inp.dataset.subj);
+      const max = maxes.get(subjId) ?? maxOf(exam, subjId);
       if (isNaN(v) || v < 0 || v > max) {
-        errors.push(`${inp.dataset.subj}: ${raw}`);
+        errors.push(`${subjMap().get(subjId).name} ${raw} (max ${fmt(max)})`);
         return;
       }
       rows.push({
@@ -1141,6 +1209,8 @@
 
     const studentIds = classStudents(cid).map(s => s.id);
     try {
+      if (setMax.length) await DB.upsert("exam_subject_max", setMax, "exam_id,subject_id");
+      if (clearMax.length) await DB.removeWhere("exam_subject_max", { exam_id: examId, subject_id: clearMax });
       await DB.replaceMarks(examId, studentIds, rows);
       await loadAll();
       toast(`Saved ${rows.length} marks for ${exam.name}`, "success");
@@ -1366,8 +1436,10 @@
       };
     }
 
-    const max = exam ? Number(exam.max_marks) : 0;
     const notes = [];
+    if (exam && subjects.some(sj => maxOf(exam, sj.id) !== Number(exam.max_marks))) {
+      notes.push("Max marks: " + subjects.map(sj => `${sj.name} ${fmt(maxOf(exam, sj.id))}`).join(", "));
+    }
     if (unknownCols.length) notes.push("Ignored unknown columns: " + unknownCols.join(", "));
     if (kind === "marks" && subjects.length > subjectIds.length) {
       const missing = subjects.filter(s => !subjectIds.includes(s.id)).map(s => s.name);
@@ -1400,6 +1472,7 @@
           if (raw === undefined || raw === null || String(raw).trim() === "") return;
           const v = Number(String(raw).trim().replace(/[^\d.\-]/g, ""));
           if (isNaN(v)) { errors.push(`Row ${ri + 2}: “${raw}” is not a number`); skipped++; return; }
+          const max = maxOf(exam, subjId);
           if (v < 0 || v > max) {
             errors.push(`Row ${ri + 2}: ${v} out of range 0–${max}`); skipped++; return;
           }
@@ -1678,9 +1751,10 @@
         if (!name || !(max > 0)) return;
         const editId = Number(form.elements.edit_id.value);
         if (editId) {
-          const top = Math.max(0, ...state.marks.filter(m => m.exam_id === editId).map(m => Number(m.obtained)));
+          const top = Math.max(0, ...state.marks
+            .filter(m => m.exam_id === editId && !state.subjectMax.has(editId + "|" + m.subject_id)).map(m => Number(m.obtained)));
           if (max < top) {
-            toast(`Max marks can't be less than ${fmt(top)}, the highest mark already saved in this exam`, "error"); return;
+            toast(`Max marks can't be less than ${fmt(top)}, the highest mark already saved with this max`, "error"); return;
           }
           await DB.update("exams", { id: editId }, { name, max_marks: max, exam_date: dt });
           ui.editExam = null;
