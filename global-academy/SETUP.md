@@ -187,7 +187,20 @@ notify pgrst, 'reload schema';
 Then refresh the site. Marks Entry shows an **Out of** row under the subject names. Until the
 script is run, every subject uses the exam's max marks.
 
-## 6. Deploy to Netlify
+## 6. Exams for one class only
+
+Lets an exam such as "Chapter 1 Test" belong to Class 10 only. Run this once in the Supabase
+SQL Editor. Existing exams stay "All classes" until you edit them.
+
+```sql
+alter table exams add column if not exists class_id bigint references classes(id) on delete cascade;
+notify pgrst, 'reload schema';
+```
+
+Then refresh the site. The Exams tab shows a **For** choice: all classes, or one class. Deleting
+a class also deletes the exams that belong only to it.
+
+## 7. Deploy to Netlify
 
 **Option A — drag & drop (fastest):**
 1. Go to **https://app.netlify.com/drop**
@@ -201,7 +214,7 @@ script is run, every subject uses the exam's max marks.
 
 After editing `config.js` later, re-drag the folder (Option A) or push a commit (Option B).
 
-## 7. Using the site
+## 8. Using the site
 
 ### Admin panel (email + password login)
 - **Sign In** — open **Admin** in the menu and log in with the Supabase user you
@@ -212,8 +225,9 @@ After editing `config.js` later, re-drag the folder (Option A) or push a commit 
   you are asked before any mark without a matching subject is deleted.
 - **Exams** — e.g. Quiz 1 (20), Midterm (50), Final (100). Max marks applies to every subject unless
   you change it for one subject in the **Out of** row of Marks Entry.
-  **Edit** corrects the name, max marks or date.
-- **Marks Entry** — pick exam + class → type marks in the grid → Save.
+  **Edit** corrects the name, max marks, date or class. An exam for one class only
+  appears only for that class.
+- **Marks Entry** — pick class + exam → type marks in the grid → Save.
   - If a class has both **Biology** and **Computer** (or Computer Science), they share one
     column. Choose the student's subject next to the mark; later exams remember it, and
     totals count only that subject.
@@ -230,13 +244,13 @@ After editing `config.js` later, re-drag the folder (Option A) or push a commit 
   student for their full marks sheet + exam summary + class position.
 - **Leaderboard** — Top 10 school-wide or filtered per class.
 
-## 8. Your logo
+## 9. Your logo
 
 Replace `assets/logo.svg` with your Global Academy logo (best: an SVG, or convert a
 PNG to SVG; alternatively send the file and update the two `<img src="assets/logo.svg">`
 references in `index.html` to your filename).
 
-## 9. Notes
+## 10. Notes
 
 - **Photo capture / OCR** of paper marks sheets is planned for a later version
   (Excel + manual entry ship first).
