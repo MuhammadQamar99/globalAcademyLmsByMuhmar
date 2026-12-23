@@ -42,8 +42,9 @@ const DB = (() => {
       try { const j = await res.json(); if (j.message) msg = j.message; } catch (e) { /* ignore */ }
       throw new Error(msg);
     }
-    if (res.status === 204) return null;
-    return res.json();
+    // Writes with "return=minimal" succeed with an empty body (201 or 204)
+    const body = await res.text();
+    return body ? JSON.parse(body) : null;
   }
 
   /* ---------------- DEMO backend ---------------- */
