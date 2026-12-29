@@ -221,7 +221,12 @@ eligible students. A missing mark then scores zero (shown as not recorded),
 while an unrelated subject is not included. A test with no results recorded
 does not affect rankings. Class rankings use accumulated earned marks;
 school rankings use cumulative percentage to fairly compare classes with
-different total possible marks. Both display recorded/total tests.
+different total possible marks. Both display recorded/total tests. On the Results and Leaderboard pages,
+select a class, then use **View test** to choose an individual test or
+**All tests (cumulative)**. Only the selected class's tests appear, and
+unpublished tests show no results yet. Opening a student from an individual
+test keeps the same test selected on the marks sheet; the student view can
+also switch back to the cumulative sheet.
 A student's previously recorded marks remain on the same enrollment.
 If a student moves class, keep their old enrollment and create the new
 class enrollment rather than moving class-specific grades.

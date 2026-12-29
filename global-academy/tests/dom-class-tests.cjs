@@ -12,11 +12,11 @@ const fixture={
  classes:[{id:1,name:"Class 9"},{id:2,name:"Class 10"},{id:3,name:"Class 11"}],
  subjects:[{id:1,class_id:1,name:"Computer Science"},{id:2,class_id:2,name:"Computer Science"},{id:3,class_id:3,name:"Computer Science"},{id:4,class_id:1,name:"Math"}],
  students:[{id:1,class_id:1,name:"Iman Example",roll_no:"9-1"},{id:2,class_id:1,name:"Ali Example",roll_no:"9-2"},{id:3,class_id:2,name:"Ali Example",roll_no:"9-2"},{id:4,class_id:3,name:"Year One Example",roll_no:"11-1"}],
- exams:[{id:1,class_id:1,name:"Class 9 Test 1",max_marks:30,exam_date:"2026-12-28"},{id:2,class_id:2,name:"Class 10 Test",max_marks:30},{id:3,class_id:3,name:"Class 11 Test",max_marks:30}],
- marks:[{id:1,student_id:1,exam_id:1,subject_id:1,obtained:29},{id:2,student_id:2,exam_id:1,subject_id:1,obtained:27},{id:3,student_id:3,exam_id:2,subject_id:2,obtained:20},{id:4,student_id:4,exam_id:3,subject_id:3,obtained:23}],
- exam_subject_max:[],seq:{classes:3,subjects:4,students:4,exams:3,marks:4}
+ exams:[{id:1,class_id:1,name:"Class 9 Test 1",max_marks:30,exam_date:"2026-12-28"},{id:2,class_id:2,name:"Class 10 Test",max_marks:30},{id:3,class_id:3,name:"Class 11 Test",max_marks:30},{id:4,class_id:1,name:"Pending Class 9 Test",max_marks:20},{id:5,class_id:null,name:"Legacy Class 11 Test",max_marks:10}],
+ marks:[{id:1,student_id:1,exam_id:1,subject_id:1,obtained:29},{id:2,student_id:2,exam_id:1,subject_id:1,obtained:27},{id:3,student_id:3,exam_id:2,subject_id:2,obtained:20},{id:4,student_id:4,exam_id:3,subject_id:3,obtained:23},{id:5,student_id:4,exam_id:5,subject_id:3,obtained:8}],
+ exam_subject_max:[],seq:{classes:3,subjects:4,students:4,exams:5,marks:5}
 };
-w.APP_CONFIG={};w.XLSX=XLSX;w.scrollTo=()=>{};w.HTMLElement.prototype.scrollIntoView=()=>{};
+w.APP_CONFIG={};w.XLSX=XLSX;w.hBarChart=()=>{};w.barChart=()=>{};w.scrollTo=()=>{};w.HTMLElement.prototype.scrollIntoView=()=>{};
 w.localStorage.setItem("ga_demo_db_v1",JSON.stringify(fixture));
 w.localStorage.setItem("ga_auth_session_v1",JSON.stringify({access_token:"demo",email:"demo@example.test",expires_at:4102444800,demo:true}));
 w.fetch=()=>{throw Error("Network is disabled for demo tests");};
@@ -50,6 +50,38 @@ function excelFile(rows){const wb=XLSX.utils.book_new();XLSX.utils.book_append_s
  await goto("#/leaderboard");await click('[data-act=lb][data-v="1"]');
  assert.match(text(".podium-item"),/Ali Example/);assert.match(text(".podium-item"),/41\/45/);
  assert.match(d.querySelectorAll(".podium-item")[1].textContent,/29\/45/);assert.match(d.querySelectorAll(".podium-item")[1].textContent,/1\/2 tests/);
+ // Class-specific public test filters: old test winner, next test winner,
+ // zero mark for a missing result, unpublished test, and reset on class switch.
+ assert.match(text("#leaderboardTest"),/Class 9 Test 1/);
+ assert.match(text("#leaderboardTest"),/Class 9 Test 2/);
+ assert.doesNotMatch(text("#leaderboardTest"),/Class 10 Test|Class 11 Test|Legacy/);
+ await select("#leaderboardTest","1");
+ assert.match(text(".podium-item"),/Iman Example/);assert.match(text(".podium-item"),/29\/30/);
+ await select("#leaderboardTest",String(test.id));
+ assert.match(text(".podium-item"),/Ali Example/);assert.match(text(".podium-item"),/14\/15/);
+ assert.match(d.querySelectorAll(".podium-item")[1].textContent,/0\/15/);
+ assert.match(d.querySelectorAll(".podium-item")[1].textContent,/0\/1 tests/);
+ await click('tr[data-act=open-student][data-id="1"]');
+ assert.equal(q("#detailTest").value,String(test.id));assert.match(text(".stat-strip"),/0 \/ 15/);
+ assert.doesNotMatch(text(".table-wrap"),/Class 9 Test 1/);
+ await select("#detailTest","1");assert.match(text(".stat-strip"),/29 \/ 30/);
+ await click('[data-act=close-student]');assert.equal(q("#resultTest").value,String(test.id));
+ assert.match(text('[data-act=open-student][data-id="1"] .result-score'),/0 \/ 15 marks · Not recorded/);
+ await select("#resultTest","1");assert.match(text('[data-act=open-student][data-id="1"] .result-score'),/29 \/ 30/);
+ await select("#resultTest","4");assert.match(text("#resultList"),/No results published yet/);
+ await click('[data-act=rf][data-v="2"]');assert.equal(q("#resultTest").value,"");assert.doesNotMatch(text("#resultTest"),/Class 9 Test/);
+ await select("#resultTest","2");assert.match(text("#resultList"),/20 \/ 30/);
+ await goto("#/leaderboard");await click('[data-act=lb][data-v="2"]');
+ assert.equal(q("#leaderboardTest").value,"");assert.doesNotMatch(text("#leaderboardTest"),/Class 9 Test/);
+ await select("#leaderboardTest","2");assert.match(text(".podium-item"),/20\/30/);
+ await click('[data-act=lb][data-v="3"]');assert.doesNotMatch(text("#leaderboardTest"),/Class 9 Test|Class 10 Test/);
+ await select("#leaderboardTest","3");assert.match(text(".podium-item"),/23\/30/);
+ assert.match(text("#leaderboardTest"),/Legacy Class 11 Test/);
+ await select("#leaderboardTest","5");assert.match(text(".podium-item"),/8\/10/);
+ await click('[data-act=lb][data-v="1"]');await select("#leaderboardTest","4");assert.match(text("#view"),/No results published for this test yet/);
+ await select("#leaderboardTest","");assert.match(text(".podium-item"),/41\/45/);
+ await goto("#/home");assert.match(text("#view"),/Top 10 Students/);
+ await goto("#/leaderboard");await click('[data-act=lb][data-v="1"]');
  await click('tr[data-act=open-student][data-id="1"]');assert.match(text(".stat-strip"),/29 \/ 45/);assert.match(text(".stat-strip"),/1 \/ 2/);assert.doesNotMatch(text("#view"),/Class 10 Test/);
  await goto("#/admin");await click('[data-act=tab][data-v=import]');await select("#impClass","1");await select("#impExam",String(test.id));await select("#impSubject","1");
  await upload(csvFile("Roll No,Name,Marks\n9-1,Wrong Name,13\n"));assert.match(text("#previewBox"),/different name/);await click("[data-act=cancel-import]");
@@ -68,5 +100,5 @@ function excelFile(rows){const wb=XLSX.utils.book_new();XLSX.utils.book_append_s
  await goto("#/leaderboard");await click('[data-act=lb][data-v="1"]');
  assert.match(text(".podium-item"),/40.5\/45/);assert.match(d.querySelectorAll(".podium-item")[1].textContent,/29\/45/);
  assert.equal(err,undefined);
- console.log("PASS: class-specific exams, 30+15 cumulative rank, missing scores, results detail, manual enrollment/updates, actual XLSX and CSV import, conflict rejection, and duplicate-free re-import.");
+ console.log("PASS: per-test leaderboard/results/detail across all classes, unpublished tests, zero for missing marks, cumulative ranking, home view, manual enrollment/updates, XLSX/CSV import, conflict rejection and duplicate-free re-import.");
 })().catch(e=>{console.error(e);process.exitCode=1;}).finally(()=>w.close());

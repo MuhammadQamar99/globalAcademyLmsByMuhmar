@@ -31,6 +31,7 @@
   const state = { classes: [], subjects: [], students: [], exams: [], marks: [], subjectMax: new Map(), subjectMaxReady: true, examClassReady: true, parentContacts: [], parentContactError: "", ready: false };
   const ui = {
     search: "", studentId: null, classFilter: "", lbClass: "",
+    resultExam: "", lbExam: "", detailExam: "",
     adminTab: "org", entryExam: "", entryClass: "",
     editStudent: null, editExam: null,
     importMode: "marks", impClass: "", impExam: "", impSubject: "", preview: null
@@ -98,6 +99,35 @@
   function examsFor(cid) {
     const index = rankingIndex();
     return state.exams.filter(e => e.class_id === cid || (e.class_id == null && index.byExamClass.has(e.id + "|" + cid)));
+  }
+
+  /* Public test selectors keep the cumulative view as the default. Always
+     validate the selected exam against the selected class (including legacy
+     shared exams that have results for that class). */
+  function selectedClassExam(cid, key) {
+    if (!cid || !ui[key]) return null;
+    const ex = examsFor(cid).find(e => e.id === ui[key]);
+    if (!ex) ui[key] = "";
+    return ex || null;
+  }
+
+  function publicTestPicker(cid, key, id) {
+    if (!cid) return "";
+    const all = examsFor(cid);
+    const selected = selectedClassExam(cid,key);
+    const options = all.map(ex => {
+      const date = ex.exam_date ? " · " + ex.exam_date : "";
+      const pending = publishedSubjects(ex,cid).length ? "" : " · no results yet";
+      return `<option value="${ex.id}" ${selected && selected.id===ex.id ? "selected" : ""}>${esc(ex.name + date + pending)}</option>`;
+    }).join("");
+    return `<div class="card test-picker"><div class="card-body">
+      <div class="toolbar"><div class="field test-picker-field">
+        <label for="${id}">View test · ${esc(className(cid))}</label>
+        <select class="input" id="${id}" data-change="public-test" data-test-key="${key}">
+          <option value="" ${!selected ? "selected" : ""}>All tests (cumulative)</option>${options}
+        </select>
+      </div><span class="card-note">${all.length ? "Choose an individual test to view only its results." : "No tests yet for this class."}</span></div>
+    </div></div>`;
   }
 
   // Count a subject-test once marks have been recorded for any student in
@@ -184,13 +214,15 @@
     });
   }
 
-  function studentStats(sid) {
+  function studentStats(sid, examId = null) {
     const index = rankingIndex();
-    if (index.stats.has(sid)) return index.stats.get(sid);
+    const cacheKey = examId == null ? sid : sid + "|" + examId;
+    if (index.stats.has(cacheKey)) return index.stats.get(cacheKey);
     const student = state.students.find(s => s.id === sid);
     let obt = 0, mx = 0, taken = 0;
     const perSubj = {}, perExam = {};
     if (student) for (const exam of examsFor(student.class_id)) {
+      if (examId != null && exam.id !== examId) continue;
       const subjects = expectedSubjects(exam, student);
       if (!subjects.length) continue;
       const pe = perExam[exam.id] = { obt: 0, mx: 0, n: 0 };
@@ -207,7 +239,7 @@
     }
     const pct = mx ? Math.round(1000 * obt / mx) / 10 : null;
     const result = { obt, mx, pct, grade: gradeOf(pct), perSubj, perExam, taken, tests: Object.keys(perExam).length };
-    index.stats.set(sid,result);
+    index.stats.set(cacheKey,result);
     return result;
   }
 
@@ -219,9 +251,9 @@
       b.st.obt - a.st.obt || a.s.name.localeCompare(b.s.name) || a.s.id - b.s.id;
   }
 
-  function classRanking(cid) {
+  function classRanking(cid, examId = null) {
     return classStudents(cid)
-      .map(s => ({ s, st: studentStats(s.id) }))
+      .map(s => ({ s, st: studentStats(s.id, examId) }))
       .filter(x => x.st.pct != null)
       .sort((a, b) => compareRank(a,b,true));
   }
@@ -266,11 +298,11 @@
     return counts;
   }
 
-  function topStudents(n, classId) {
+  function topStudents(n, classId, examId = null) {
     let list = state.students;
     if (classId) list = list.filter(s => s.class_id === classId);
     return list
-      .map(s => ({ s, st: studentStats(s.id) }))
+      .map(s => ({ s, st: studentStats(s.id, examId) }))
       .filter(x => x.st.pct != null)
       .sort((a, b) => compareRank(a,b,!!classId))
       .slice(0, n);
@@ -417,10 +449,13 @@
     </div>
 
     <div class="chip-row" id="classChips">${chips.join("")}</div>
+    ${publicTestPicker(ui.classFilter,"resultExam","resultTest")}
     <div id="resultList"></div>`;
   }
 
   function resultListHTML() {
+    const test = selectedClassExam(ui.classFilter,"resultExam");
+    const testId = test ? test.id : null;
     const q = ui.search.trim().toLowerCase();
     let list = state.students.slice();
 
@@ -436,7 +471,7 @@
 
     if (q || ui.classFilter !== "") {
       list = list.sort((a, b) => {
-        const sa = studentStats(a.id), sb = studentStats(b.id);
+        const sa = studentStats(a.id,testId), sb = studentStats(b.id,testId);
         if (sa.pct == null || sb.pct == null) return (sb.pct ?? -1) - (sa.pct ?? -1);
         return compareRank({s:a,st:sa},{s:b,st:sb},a.class_id === b.class_id && ui.classFilter !== "");
       });
@@ -448,14 +483,14 @@
     }
 
     const studentRow = s => {
-      const st = studentStats(s.id);
-      return `<div class="result-row" data-act="open-student" data-id="${s.id}">
+      const st = studentStats(s.id,testId);
+      return `<div class="result-row" data-act="open-student" data-id="${s.id}" data-exam="${testId ?? ""}">
         <div class="avatar">${initials(s.name)}</div><div class="result-main">
           <div class="result-name">${esc(s.name)}</div>
           <div class="result-meta">${esc(s.roll_no)} · ${esc(className(s.class_id))}</div>
         </div><div class="result-score">${st.pct != null
-          ? `<div class="big pct ${pctCls(st.pct)}">${st.pct}%</div><div class="small">${fmt(st.obt)} / ${fmt(st.mx)} marks</div><span class="badge ${gradeCls(st.grade)}" style="margin-top:4px">${st.grade}</span>`
-          : `<div class="big" style="color:var(--muted)">—</div><div class="small">no marks</div>`}</div>
+          ? `<div class="big pct ${pctCls(st.pct)}">${st.pct}%</div><div class="small">${fmt(st.obt)} / ${fmt(st.mx)} marks${test && !st.taken ? " · Not recorded" : ""}</div><span class="badge ${gradeCls(st.grade)}" style="margin-top:4px">${st.grade}</span>`
+          : `<div class="big" style="color:var(--muted)">—</div><div class="small">${test ? "Not yet recorded / not applicable" : "no marks"}</div>`}</div>
       </div>`;
     };
 
@@ -469,7 +504,7 @@
       }).join("") || `<div class="card"><div class="empty">No students found.</div></div>`;
     }
 
-    list = list.slice(0, 60);
+    if (!ui.classFilter) list = list.slice(0, 60);
     if (!list.length) {
       return `<div class="card"><div class="empty">No students match
         <strong>${esc(ui.search)}</strong>${ui.classFilter !== "" ? " in " + esc(className(ui.classFilter)) : ""}.</div></div>`;
@@ -481,26 +516,10 @@
       : `All students — showing ${list.length}`;
 
     return `<div class="card">
-      <div class="card-head"><h3>${header}</h3>
-        <span class="card-note">Tap a student for the full marks sheet</span></div>
+      <div class="card-head"><h3>${header}${test ? " · " + esc(test.name) : ""}</h3>
+        <span class="card-note">${test ? (publishedSubjects(test,ui.classFilter).length ? "This test only · unrecorded marks count as zero" : "No results published yet") : "All published tests · tap a student for the full marks sheet"}</span></div>
       <div class="result-list" style="padding:12px">
-      ${list.map(s => {
-        const st = studentStats(s.id);
-        return `<div class="result-row" data-act="open-student" data-id="${s.id}">
-          <div class="avatar">${initials(s.name)}</div>
-          <div class="result-main">
-            <div class="result-name">${esc(s.name)}</div>
-            <div class="result-meta">${esc(s.roll_no)} · ${esc(className(s.class_id))}</div>
-          </div>
-          <div class="result-score">
-            ${st.pct != null
-              ? `<div class="big pct ${pctCls(st.pct)}">${st.pct}%</div>
-                 <div class="small">${fmt(st.obt)} / ${fmt(st.mx)} marks</div>
-                 <span class="badge ${gradeCls(st.grade)}" style="margin-top:4px">${st.grade}</span>`
-              : `<div class="big" style="color:var(--muted)">—</div><div class="small">no marks</div>`}
-          </div>
-        </div>`;
-      }).join("")}
+      ${list.map(studentRow).join("")}
       </div>
     </div>`;
   }
@@ -508,11 +527,13 @@
   function studentDetailHTML(sid) {
     const s = state.students.find(x => x.id === sid);
     if (!s) { ui.studentId = null; return pageResults(); }
-    const st = studentStats(s.id);
-    const exams = examsFor(s.class_id);
-    const subjects = studentSubjects(s);
+    const test = selectedClassExam(s.class_id,"detailExam");
+    const testId = test ? test.id : null;
+    const st = studentStats(s.id,testId);
+    const exams = test ? [test] : examsFor(s.class_id);
+    const subjects = test ? expectedSubjects(test,s) : studentSubjects(s);
 
-    const rankList = classRanking(s.class_id);
+    const rankList = classRanking(s.class_id,testId);
     const rank = rankList.findIndex(x => x.s.id === s.id) + 1;
     const parentContact = state.parentContacts.find(c => Number(c.student_id) === Number(s.id));
 
@@ -532,6 +553,7 @@
 
     return `
     <a class="btn-link" href="#/results" data-act="close-student" style="font-size:13.5px">← Back to results</a>
+    ${publicTestPicker(s.class_id,"detailExam","detailTest")}
 
     <div class="card weekly-report-tools">
       <div class="card-head"><h3>Weekly Parent Report</h3><span class="card-note">Printable progress summary · contact details stay private</span></div>
@@ -558,7 +580,7 @@
           ${Auth.isSignedIn() ? `<button class="btn btn-ghost btn-sm" data-act="edit-student" data-id="${s.id}">Edit</button>` : ""}
         </div>
         <div class="stat-strip">
-          <div class="stat-pill"><div class="k">Overall</div>
+          <div class="stat-pill"><div class="k">${test ? esc(test.name) : "Overall"}</div>
             <div class="v pct ${pctCls(st.pct)}">${st.pct == null ? "—" : st.pct + "%"}</div></div>
           <div class="stat-pill"><div class="k">Total Marks</div>
             <div class="v">${fmt(st.obt)} / ${fmt(st.mx)}</div></div>
@@ -594,7 +616,7 @@
               <td>${r.grade ? `<span class="badge ${gradeCls(r.grade)}">${r.grade}</span>` : "—"}</td>
             </tr>`).join("")}
             ${sheetRows.length ? "" : `<tr><td colspan="${exams.length + 4}" class="empty">
-              No subjects assigned to this class yet.</td></tr>`}
+              ${test ? "No published results for this student's subjects in this test." : "No subjects assigned to this class yet."}</td></tr>`}
           </tbody>
         </table>
       </div>
@@ -672,13 +694,18 @@
       .concat(state.classes.map(c =>
         `<button class="chip ${ui.lbClass === c.id ? "active" : ""}" data-act="lb" data-v="${c.id}">${esc(c.name)}</button>`));
 
-    const top = topStudents(10, ui.lbClass === "" ? null : ui.lbClass);
+    const test = selectedClassExam(ui.lbClass,"lbExam");
+    const testId = test ? test.id : null;
+    const picker = publicTestPicker(ui.lbClass,"lbExam","leaderboardTest");
+    const subtitle = `Top 10 students ${ui.lbClass ? "of " + esc(className(ui.lbClass)) : "across the school"} · ${test ? esc(test.name) + " only" : ui.lbClass ? "cumulative marks" : "cumulative percentage"} · missing results count as zero`;
+    const top = topStudents(10, ui.lbClass === "" ? null : ui.lbClass,testId);
 
     if (!top.length) {
       return `<div class="page-head"><div><h1>🏆 Leaderboard</h1>
-        <div class="sub">Top 10 students ${ui.lbClass ? "of " + esc(className(ui.lbClass)) : "across the school"}</div></div></div>
+        <div class="sub">${subtitle}</div></div></div>
         <div class="chip-row">${chips.join("")}</div>
-        <div class="card"><div class="empty">No marks recorded yet.</div></div>`;
+        ${picker}
+        <div class="card"><div class="empty">${test ? "No results published for this test yet." : "No marks recorded yet."}</div></div>`;
     }
 
     const podium = top.slice(0, 3);
@@ -688,11 +715,12 @@
     return `
     <div class="page-head">
       <div><h1>🏆 Leaderboard</h1>
-        <div class="sub">Top 10 students ${ui.lbClass ? "of " + esc(className(ui.lbClass)) + " · cumulative marks" : "across the school · cumulative percentage"} · missing results count as zero</div></div>
-      <span class="badge gold">${ui.lbClass ? examsFor(ui.lbClass).filter(ex => publishedSubjects(ex,ui.lbClass).length).length + " tests" : state.exams.length + " tests"}</span>
+        <div class="sub">${subtitle}</div></div>
+      <span class="badge gold">${test ? "1 test" : ui.lbClass ? examsFor(ui.lbClass).filter(ex => publishedSubjects(ex,ui.lbClass).length).length + " tests" : state.exams.length + " tests"}</span>
     </div>
 
     <div class="chip-row">${chips.join("")}</div>
+    ${picker}
 
     <div class="podium">
       ${podium.map((x, i) => `
@@ -713,12 +741,12 @@
     </div>
 
     <div class="card">
-      <div class="card-head"><h3>Full Top 10</h3><span class="card-note">All published tests · recorded / total</span></div>
+      <div class="card-head"><h3>Full Top 10</h3><span class="card-note">${test ? esc(test.name) + " only · recorded / total" : "All published tests · recorded / total"}</span></div>
       <div class="table-wrap"><table class="table">
         <thead><tr><th class="num" style="width:64px">Rank</th><th>Student</th><th>Class</th>
           <th class="num">Scored</th><th class="num">Max</th><th class="num">Tests</th><th class="num">%</th><th>Grade</th></tr></thead>
         <tbody>
-          ${top.map((x, i) => `<tr class="clickable" data-act="open-student" data-id="${x.s.id}">
+          ${top.map((x, i) => `<tr class="clickable" data-act="open-student" data-id="${x.s.id}" data-exam="${testId ?? ""}">
             <td class="num rank-pos ${i < 3 ? "top" : ""}">${i + 1}</td>
             <td class="strong">${esc(x.s.name)}
               <div style="font-size:11.5px;color:var(--muted);font-weight:400">${esc(x.s.roll_no)}</div></td>
@@ -1781,6 +1809,11 @@
     if (act === "open-student") {
       ev.preventDefault();
       ui.studentId = id;
+      const student = stuMap().get(id);
+      ui.detailExam = student && examsFor(student.class_id).some(ex => ex.id === Number(el.dataset.exam)) ? Number(el.dataset.exam) : "";
+      if (location.hash.includes("leaderboard") && ui.lbClass && student) {
+        ui.classFilter = student.class_id; ui.resultExam = ui.detailExam; ui.search = "";
+      }
       location.hash = "#/results";
       route();
       return;
@@ -1791,8 +1824,8 @@
       updateListKeepShell();
       return;
     }
-    if (act === "rf") { ui.classFilter = v === "" ? "" : Number(v); ui.search = ""; route(); return; }
-    if (act === "lb") { ui.lbClass = v === "" ? "" : Number(v); route(); return; }
+    if (act === "rf") { const cid = v === "" ? "" : Number(v); if (ui.classFilter !== cid) ui.resultExam = ""; ui.classFilter = cid; ui.search = ""; route(); return; }
+    if (act === "lb") { const cid = v === "" ? "" : Number(v); if (ui.lbClass !== cid) ui.lbExam = ""; ui.lbClass = cid; route(); return; }
     if (act === "tab") { ui.adminTab = v; ui.preview = null; ui.editStudent = ui.editExam = null; route(); return; }
     if (act === "edit-student") {
       ui.editStudent = id; ui.adminTab = "students";
@@ -1967,6 +2000,12 @@
   document.addEventListener("change", async (ev) => {
     const el = ev.target.closest("[data-change]");
     if (el) {
+      if (el.dataset.change === "public-test") {
+        const key = el.dataset.testKey;
+        if (["resultExam","lbExam","detailExam"].includes(key)) ui[key] = el.value === "" ? "" : Number(el.value);
+        route();
+        return;
+      }
       if (el.dataset.change === "entry-exam") ui.entryExam = Number(el.value);
       if (el.dataset.change === "entry-class") ui.entryClass = Number(el.value);
       route();
