@@ -143,7 +143,7 @@ const DB = (() => {
   function loadDemo() {
     try {
       const raw = localStorage.getItem(LS_KEY);
-      if (raw) return Object.assign({ exam_subject_max: [] }, JSON.parse(raw));
+      if (raw) return Object.assign({ exam_subject_max: [], test_answer_keys: [], answerFiles: {} }, JSON.parse(raw));
     } catch (e) { /* ignore */ }
     const db = seedDemo();
     saveDemo(db);
@@ -171,6 +171,8 @@ const DB = (() => {
     }
     mode = "demo";
     demoDB = loadDemo();
+    demoDB.test_answer_keys ||= [];
+    demoDB.answerFiles ||= {};
     return { mode, cloudBroken };
   }
 
@@ -179,6 +181,8 @@ const DB = (() => {
       // PostgREST commonly caps individual requests at 1,000 rows.
       // Read all pages in stable order so older tests never disappear.
       const order = table === "parent_contacts" ? "student_id" :
+        table === "test_answer_keys" ? "class_id,exam_id" :
+        table === "test_answer_key_editors" ? "user_id" :
         table === "exam_subject_max" ? "exam_id,subject_id" : "id";
       const result = [];
       for (;;) {
@@ -188,7 +192,10 @@ const DB = (() => {
         result.push(...page);
       }
     }
-    return (demoDB[table] || []).map(r => Object.assign({}, r));
+    let rows=demoDB[table] || [];
+    if(table==="test_answer_key_editors") return Auth.isSignedIn() ? [{user_id:"demo"}] : [];
+    if(table==="test_answer_keys" && !Auth.isSignedIn()) rows=rows.filter(r=>r.published);
+    return rows.map(r => Object.assign({}, r));
   }
 
   async function insert(table, rows) {
@@ -327,13 +334,57 @@ const DB = (() => {
     saveDemo(demoDB);
   }
 
+  const answerBucket = "test-answer-keys";
+  const objectPath = path => path.split("/").map(encodeURIComponent).join("/");
+  async function uploadAnswerFile(path,file,mime) {
+    if (!Auth.isSignedIn()) throw new Error("Admin sign-in required.");
+    if (mode==="cloud") {
+      const res=await fetch(URL_.replace(/\/$/,"") + "/storage/v1/object/"+answerBucket+"/"+objectPath(path),{
+        method:"POST", headers:await headers({"Content-Type":mime,"x-upsert":"false"}), body:file
+      });
+      if(!res.ok) throw new Error("Attachment upload failed: "+res.status+" "+(await res.text()).slice(0,200));
+    } else {
+      if(file.size>1024*1024) throw new Error("Demo mode supports documents up to 1 MB; live accepts 10 MB.");
+      const bytes=new Uint8Array(await file.arrayBuffer()); let str="";
+      for(let i=0;i<bytes.length;i+=8192)str+=String.fromCharCode(...bytes.subarray(i,i+8192));
+      demoDB.answerFiles[path]={mime,data:btoa(str)};
+      try {localStorage.setItem(LS_KEY,JSON.stringify(demoDB));}
+      catch(e){delete demoDB.answerFiles[path];throw new Error("Browser demo storage is full.");}
+    }
+    return path;
+  }
+  async function downloadAnswerFile(path) {
+    if(mode==="cloud"){
+      const res=await fetch(URL_.replace(/\/$/,"")+"/storage/v1/object/authenticated/"+answerBucket+"/"+objectPath(path),{headers:await headers(),cache:"no-store"});
+      if(!res.ok)throw new Error("Document is no longer available or not published.");
+      return res.blob();
+    }
+    const allowed=Auth.isSignedIn() || demoDB.test_answer_keys.some(k=>k.published&&k.attachment_path===path);
+    const file=demoDB.answerFiles[path];
+    if(!allowed||!file)throw new Error("Document is no longer available or not published.");
+    const bytes=Uint8Array.from(atob(file.data),c=>c.charCodeAt(0));
+    return new Blob([bytes],{type:file.mime});
+  }
+  async function removeUnlinkedAnswerFile(path) {
+    if (!path || !Auth.isSignedIn()) return;
+    if(mode==="cloud"){
+      const res=await fetch(URL_.replace(/\/$/,"")+"/storage/v1/object/"+answerBucket,{method:"DELETE",headers:await headers(),body:JSON.stringify({prefixes:[path]})});
+      if(!res.ok) throw new Error("Unused attachment cleanup failed.");
+    }else if(!demoDB.test_answer_keys.some(k=>k.attachment_path===path)){
+      delete demoDB.answerFiles[path];saveDemo(demoDB);
+    }
+  }
+
   async function resetDemo() {
     localStorage.removeItem(LS_KEY);
     demoDB = loadDemo();
+    demoDB.test_answer_keys ||= [];
+    demoDB.answerFiles ||= {};
   }
 
   return {
     init, list, insert, upsert, update, removeWhere, removeById, replaceMarks, resetDemo,
+    uploadAnswerFile, downloadAnswerFile, removeUnlinkedAnswerFile,
     get mode() { return mode; },
     get cloudBroken() { return cloudBroken; },
     configured: CLOUD_OK

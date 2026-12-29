@@ -21,7 +21,16 @@ w.localStorage.setItem("ga_demo_db_v1",JSON.stringify(fixture));
 w.localStorage.setItem("ga_auth_session_v1",JSON.stringify({access_token:"demo",email:"demo@example.test",expires_at:4102444800,demo:true}));
 w.fetch=()=>{throw Error("Network is disabled for demo tests");};
 let err;w.addEventListener("error",e=>{err=e.error||Error(e.message);});
-w.eval(read("auth.js")+"\n"+read("db.js")+"\n"+read("app.js"));
+const app=read("app.js");
+let opened=null;
+w.confirm=()=>true;
+let downloaded=null;
+w.URL.createObjectURL=blob=>{downloaded={size:blob.size,type:blob.type};return "blob:demo-key";};
+w.URL.revokeObjectURL=()=>{};
+const originalClick=w.HTMLAnchorElement.prototype.click;
+w.HTMLAnchorElement.prototype.click=function(){if(this.href==="blob:demo-key"){downloaded.filename=this.download;return;}return originalClick.call(this);};
+w.open=()=>{ if(opened) opened.close(); const popup=new JSDOM("<!doctype html><html><title></title><body></body></html>",{url:"https://demo.invalid/"}); opened=popup.window; opened.focus=()=>{}; return opened; };
+w.eval(read("auth.js")+"\n"+read("db.js")+"\n"+app);
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const q=sel=>{const el=d.querySelector(sel);assert.ok(el,"Missing "+sel);return el;};
 const db=()=>JSON.parse(w.localStorage.getItem("ga_demo_db_v1"));
@@ -100,6 +109,24 @@ function excelFile(rows){const wb=XLSX.utils.book_new();XLSX.utils.book_append_s
  assert.match(d.querySelectorAll(".podium-item")[1].textContent,/0\/1 tests/);
  await click('tr[data-act=open-student][data-id="1"]');
  assert.equal(q("#detailTest").value,String(test.id));assert.match(text(".stat-strip"),/0 \/ 15/);
+ await click('[data-act=result-pdf]');
+ assert.ok(opened);
+ let body=opened.document.body.textContent;
+ assert.match(body,/0 \/ 15/);assert.match(body,/0%/);assert.match(body,/0 \/ 1/);assert.match(body,/Not recorded · zero counted/);
+ assert.doesNotMatch(body,/Class 9 Test 1|Class 10 Test/);
+ assert.match(opened.document.querySelector(".scope").textContent,/Class 9 Test 2/);
+ await select("#detailTest","");
+ await click('[data-act=result-pdf]');
+ body=opened.document.body.textContent;
+ assert.match(body,/29 \/ 45/);assert.match(body,/64.4%/);assert.match(body,/1 \/ 2/);assert.match(body,/All tests \(cumulative\)/);
+ assert.match(body,/Class 9 Test 1/);assert.match(body,/Class 9 Test 2/);assert.doesNotMatch(body,/Pending Class 9 Test|Class 10 Test/);
+ await select("#detailTest","4");
+ await click('[data-act=result-pdf]');
+ body=opened.document.body.textContent;
+ assert.match(body,/No published applicable results for the selected test yet/);
+ await select("#detailTest",String(test.id));
+ console.log("PASS: result PDF preview selected test, cumulative scope, missing zero, unpublished test and class isolation.");
+
  assert.doesNotMatch(text(".table-wrap"),/Class 9 Test 1/);
  await select("#detailTest","1");assert.match(text(".stat-strip"),/29 \/ 30/);
  await click('[data-act=close-student]');assert.equal(q("#resultTest").value,String(test.id));
@@ -140,6 +167,42 @@ function excelFile(rows){const wb=XLSX.utils.book_new();XLSX.utils.book_append_s
  assert.ok(d.querySelector("#loginForm"));assert.equal(d.querySelector("#teacherAnalytics"),null);
  fill("#loginForm [name=email]","demo@example.test");fill("#loginForm [name=password]","demo");await submit("#loginForm");
  assert.ok(d.querySelector("#teacherAnalytics"));
+ // Upload a key: spreadsheet question rows and an attached document; draft is
+ // unavailable on the public Answer Keys page until explicit publication.
+ await click('[data-act=tab][data-v=keys]');await select("#keyClass","1");await select("#keyExam",String(test.id));
+ const keySheet=excelFile([["Number","Type","Question","Marks","Answer","Explanation"],
+   ["1","MCQ","Which example is correct?",0.5,"B. Sample","This is why B is correct."],
+   ["1","Short","Explain example",2,"Sample model response","Two marking points"],
+   ["1","Long","Describe example",5,"Sample long response","Include correct definitions"]]);
+ const setFile=async(sel,file)=>{const input=q(sel);Object.defineProperty(input,"files",{value:[file],configurable:true});input.dispatchEvent(new w.Event("change",{bubbles:true}));await sleep(70);};
+ await setFile("#keyQuestionFile",keySheet);
+ assert.equal(d.querySelectorAll("[data-key-row]").length,3);
+ const guide=new Blob([Buffer.from("%PDF-1.4\nSynthetic guide")],{type:"application/pdf"});
+ Object.defineProperty(guide,"name",{value:"marking-guide.pdf"});
+ await setFile("#keyDocument",guide);
+ assert.match(text("#answerKeyForm"),/Ready to upload: marking-guide.pdf/);
+ async function saveKey(value){const form=q("#answerKeyForm");const submitter=q('#answerKeyForm button[value="'+value+'"]');form.dispatchEvent(new w.SubmitEvent("submit",{bubbles:true,cancelable:true,submitter}));await sleep(100);}
+ await saveKey("draft");let k=db().test_answer_keys.find(k=>k.exam_id===test.id);
+ assert.ok(k);assert.equal(k.published,false);assert.equal(k.items.length,3);assert.ok(k.attachment_path);
+ await goto("#/answers");await select("#answerClass","1");await select("#answerExam",String(test.id));
+ assert.match(text("#view"),/not published an answer key/);assert.doesNotMatch(text("#view"),/Sample model response/);
+ await goto("#/admin");await click('[data-act=tab][data-v=keys]');
+ await saveKey("publish");k=db().test_answer_keys.find(k=>k.exam_id===test.id);
+ assert.equal(k.published,true);assert.equal(k.items.length,3);
+ await goto("#/answers");await select("#answerClass","1");await select("#answerExam",String(test.id));
+ assert.match(text("#view"),/B. Sample/);assert.match(text("#view"),/This is why B is correct/);
+ assert.match(text("#view"),/Sample model response/);assert.match(text("#view"),/Sample long response/);assert.match(text("#view"),/marking-guide.pdf/);
+ await click('[data-act=answer-file]:not([data-mode])');assert.equal(downloaded.filename,"marking-guide.pdf");assert.ok(downloaded.size>0);
+ await select("#answerClass","2");assert.doesNotMatch(text("#view"),/Sample model response/);
+ await goto("#/admin");await click('[data-act=tab][data-v=keys]');await click('[data-act=signout]');
+ await goto("#/answers");await select("#answerClass","1");await select("#answerExam",String(test.id));
+ assert.match(text("#view"),/This is why B is correct/);
+ await goto("#/admin");fill("#loginForm [name=email]","demo@example.test");fill("#loginForm [name=password]","demo");await submit("#loginForm");
+ await click('[data-act=tab][data-v=keys]');await saveKey("draft");
+ await goto("#/answers");assert.match(text("#view"),/not published an answer key/);
+ assert.equal(db().marks.filter(m=>m.exam_id===test.id).length,3);
  assert.equal(err,undefined);
+ console.log("PASS: actual XLSX question rows, attached PDF, private draft, publish/download, class isolation, unpublish.");
+
  console.log("PASS: progress dashboard trends and drill-down, class analytics with missing/low separation, admin gate; per-test leaderboard/results/detail across all classes, unpublished tests, zero for missing marks, cumulative ranking, home view, manual enrollment/updates, XLSX/CSV import, conflict rejection and duplicate-free re-import.");
 })().catch(e=>{console.error(e);process.exitCode=1;}).finally(()=>w.close());

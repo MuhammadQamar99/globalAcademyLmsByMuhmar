@@ -250,6 +250,35 @@ identify material to revisit, but exact topic/question analysis requires
 question-level marks, which this database does not store. All calculations
 use already saved data; they do not edit records or send notifications.
 
+### Per-test answer keys and result PDFs
+
+Before deploying the answer-key feature, run
+`global-academy/migrations/test-answer-keys.sql` in the existing Supabase
+SQL Editor. It creates a private Storage bucket and class/test-scoped key
+tables; existing marks are untouched. The portal currently uses staff-only
+Auth accounts; the first run authorizes the existing confirmed staff
+account(s). If you add another authorized teacher later, explicitly grant
+that account in `public.test_answer_key_editors` using the staff Auth UUID
+in Supabase. Ordinary signup does not provide answer-key editor privileges.
+
+1. Go to Admin → Answer Keys and choose the class and test.
+2. Upload a marking guide as PDF or DOCX (up to 10 MB). To show solutions
+   directly in the portal, also add questions manually or import the
+   Excel/CSV template: Number, Type (MCQ/Short/Long), Question, Marks,
+   Answer, Explanation. Correct/model answers and explanations must come
+   from the teacher. The system does not store each student's selected
+   answers, so it cannot diagnose their individual wrong selections.
+3. Save draft privately, then click Publish after the test. Students can
+   use Answer Keys in the navigation or View answer key from a selected
+   test. Only published keys/documents are visible without staff login.
+   Save as draft to unpublish; replacement documents are versioned.
+4. From an individual student's results page choose View test or All tests
+   (cumulative), then Preview / Save Result PDF → Print / Save as PDF.
+   The report uses that exact scope, including totals, percentage, rank,
+   grade and recorded/missing results. Weekly Parent Report remains
+   separate and includes the last seven calendar days of published results.
+   The WhatsApp link prepares a message; it never sends automatically.
+
 ## 7. Deploy to Netlify
 
 **Option A — drag & drop (fastest):**
