@@ -11,10 +11,10 @@ const w=dom.window,d=w.document;
 const fixture={
  classes:[{id:1,name:"Class 9"},{id:2,name:"Class 10"},{id:3,name:"Class 11"}],
  subjects:[{id:1,class_id:1,name:"Computer Science"},{id:2,class_id:2,name:"Computer Science"},{id:3,class_id:3,name:"Computer Science"},{id:4,class_id:1,name:"Math"}],
- students:[{id:1,class_id:1,name:"Iman Example",roll_no:"9-1"},{id:2,class_id:1,name:"Ali Example",roll_no:"9-2"},{id:3,class_id:2,name:"Ali Example",roll_no:"9-2"},{id:4,class_id:3,name:"Year One Example",roll_no:"11-1"}],
+ students:[{id:1,class_id:1,name:"Iman Example",roll_no:"9-1"},{id:2,class_id:1,name:"Ali Example",roll_no:"9-2"},{id:3,class_id:2,name:"Ali Example",roll_no:"9-2"},{id:4,class_id:3,name:"Year One Example",roll_no:"11-1"},{id:5,class_id:2,name:"Support Example",roll_no:"10-2"}],
  exams:[{id:1,class_id:1,name:"Class 9 Test 1",max_marks:30,exam_date:"2026-12-28"},{id:2,class_id:2,name:"Class 10 Test",max_marks:30},{id:3,class_id:3,name:"Class 11 Test",max_marks:30},{id:4,class_id:1,name:"Pending Class 9 Test",max_marks:20},{id:5,class_id:null,name:"Legacy Class 11 Test",max_marks:10}],
- marks:[{id:1,student_id:1,exam_id:1,subject_id:1,obtained:29},{id:2,student_id:2,exam_id:1,subject_id:1,obtained:27},{id:3,student_id:3,exam_id:2,subject_id:2,obtained:20},{id:4,student_id:4,exam_id:3,subject_id:3,obtained:23},{id:5,student_id:4,exam_id:5,subject_id:3,obtained:8}],
- exam_subject_max:[],seq:{classes:3,subjects:4,students:4,exams:5,marks:5}
+ marks:[{id:1,student_id:1,exam_id:1,subject_id:1,obtained:29},{id:2,student_id:2,exam_id:1,subject_id:1,obtained:27},{id:3,student_id:3,exam_id:2,subject_id:2,obtained:20},{id:4,student_id:4,exam_id:3,subject_id:3,obtained:23},{id:5,student_id:4,exam_id:5,subject_id:3,obtained:8},{id:6,student_id:5,exam_id:2,subject_id:2,obtained:6}],
+ exam_subject_max:[],seq:{classes:3,subjects:4,students:5,exams:5,marks:6}
 };
 w.APP_CONFIG={};w.XLSX=XLSX;w.hBarChart=()=>{};w.barChart=()=>{};w.scrollTo=()=>{};w.HTMLElement.prototype.scrollIntoView=()=>{};
 w.localStorage.setItem("ga_demo_db_v1",JSON.stringify(fixture));
@@ -50,6 +50,43 @@ function excelFile(rows){const wb=XLSX.utils.book_new();XLSX.utils.book_append_s
  await goto("#/leaderboard");await click('[data-act=lb][data-v="1"]');
  assert.match(text(".podium-item"),/Ali Example/);assert.match(text(".podium-item"),/41\/45/);
  assert.match(d.querySelectorAll(".podium-item")[1].textContent,/29\/45/);assert.match(d.querySelectorAll(".podium-item")[1].textContent,/1\/2 tests/);
+ // Student dashboard: complete-test score and rank improvement, chart drill-down.
+ await click('tr[data-act=open-student][data-id="2"]');
+ assert.match(text("#studentProgress"),/Student progress dashboard/);
+ assert.match(text("#studentProgress"),/\+3.3 pp/);
+ assert.match(text("#studentProgress"),/Up 1 place/);
+ assert.equal(d.querySelectorAll("#progressTimeline [data-act=progress-test]").length,2);
+ await click('#progressTimeline [data-act=progress-test][data-id="1"]');
+ assert.equal(q("#detailTest").value,"1");
+ assert.equal(d.querySelectorAll("#progressTimeline [data-act=progress-test]").length,1);
+ await click('[data-act=close-student]');await goto("#/leaderboard");await click('[data-act=lb][data-v="1"]');
+ // Teacher analytics: distinguish missing marks from low recorded scores.
+ await goto("#/admin");await click('[data-act=tab][data-v=analytics]');
+ assert.match(text("#teacherAnalytics"),/Admin only/);
+ assert.match(text("#teacherAnalytics .insight-value"),/77.8%/);
+ assert.match(text("#teacherAnalytics"),/3\/4 applicable marks recorded/);
+ assert.match(text("#teacherAnalytics"),/Iman Example/);
+ assert.match(text("#teacherAnalytics"),/1 unrecorded mark/);
+ assert.doesNotMatch(text("#teacherAnalytics"),/Support Example/);
+ await select("#analyticsTest",String(test.id));
+ assert.match(text("#teacherAnalytics"),/46.7%/);
+ assert.match(text("#teacherAnalytics"),/93.3%/);
+ assert.match(text("#teacherAnalytics"),/No published subject's recorded average is below 60%/);
+ assert.doesNotMatch(text("#teacherAnalytics"),/Recorded score below 50%/);
+ await select("#analyticsTest","4");assert.match(text("#teacherAnalytics"),/No published applicable results/);
+ await select("#analyticsClass","2");
+ assert.equal(q("#analyticsTest").value,"");
+ assert.match(text("#teacherAnalytics"),/43.3%/);
+ assert.match(text("#teacherAnalytics"),/Subject to revise: Computer Science/);
+ assert.match(text("#teacherAnalytics"),/Assessment to revisit: Class 10 Test/);
+ assert.match(text("#teacherAnalytics"),/Support Example/);
+ assert.match(text("#teacherAnalytics"),/Recorded score below 50%/);
+ assert.doesNotMatch(text("#teacherAnalytics"),/Iman Example/);
+ await select("#analyticsClass","3");assert.match(text("#teacherAnalytics"),/Legacy Class 11 Test/);
+ assert.doesNotMatch(text("#teacherAnalytics"),/Class 9 Test/);
+ await click('#teacherAnalytics [data-act=analytics-test][data-id="5"]');
+ assert.equal(q("#analyticsTest").value,"5");
+ await goto("#/leaderboard");await click('[data-act=lb][data-v="1"]');
  // Class-specific public test filters: old test winner, next test winner,
  // zero mark for a missing result, unpublished test, and reset on class switch.
  assert.match(text("#leaderboardTest"),/Class 9 Test 1/);
@@ -99,6 +136,10 @@ function excelFile(rows){const wb=XLSX.utils.book_new();XLSX.utils.book_append_s
  data=db();const manual=data.students.find(s=>s.name==="Manual Example");assert.equal(manual.class_id,1);assert.equal(data.marks.find(m=>m.student_id===manual.id&&m.exam_id===test.id).obtained,11.5);
  await goto("#/leaderboard");await click('[data-act=lb][data-v="1"]');
  assert.match(text(".podium-item"),/40.5\/45/);assert.match(d.querySelectorAll(".podium-item")[1].textContent,/29\/45/);
+ await goto("#/admin");await click('[data-act=tab][data-v=analytics]');await click('[data-act=signout]');
+ assert.ok(d.querySelector("#loginForm"));assert.equal(d.querySelector("#teacherAnalytics"),null);
+ fill("#loginForm [name=email]","demo@example.test");fill("#loginForm [name=password]","demo");await submit("#loginForm");
+ assert.ok(d.querySelector("#teacherAnalytics"));
  assert.equal(err,undefined);
- console.log("PASS: per-test leaderboard/results/detail across all classes, unpublished tests, zero for missing marks, cumulative ranking, home view, manual enrollment/updates, XLSX/CSV import, conflict rejection and duplicate-free re-import.");
+ console.log("PASS: progress dashboard trends and drill-down, class analytics with missing/low separation, admin gate; per-test leaderboard/results/detail across all classes, unpublished tests, zero for missing marks, cumulative ranking, home view, manual enrollment/updates, XLSX/CSV import, conflict rejection and duplicate-free re-import.");
 })().catch(e=>{console.error(e);process.exitCode=1;}).finally(()=>w.close());

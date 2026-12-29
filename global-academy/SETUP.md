@@ -231,6 +231,25 @@ A student's previously recorded marks remain on the same enrollment.
 If a student moves class, keep their old enrollment and create the new
 class enrollment rather than moving class-specific grades.
 
+### Student progress and teacher analytics
+
+Open a student from Results or Leaderboard to see a progress dashboard:
+test-by-test scores, class average markers, individual test rank, score
+and rank changes between complete tests, results recorded, and subject
+revision guidance. Select a test or click a score bar for its marks sheet.
+Missing published marks count as zero in official rankings; the subject
+revision guidance uses recorded marks only.
+
+Sign into **Admin → Analytics**, choose a class and optionally one test.
+The dashboard shows the official class average and pass rate (50% or
+higher), recorded performance by test and subject, revision suggestions
+for recorded averages below 60%, and a support list for recorded averages
+below 50% or incomplete marks. Missing/unrecorded results are identified
+separately; they are not assumed to be absences. Assessment names help
+identify material to revisit, but exact topic/question analysis requires
+question-level marks, which this database does not store. All calculations
+use already saved data; they do not edit records or send notifications.
+
 ## 7. Deploy to Netlify
 
 **Option A — drag & drop (fastest):**

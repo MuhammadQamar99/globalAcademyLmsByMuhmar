@@ -32,6 +32,7 @@
   const ui = {
     search: "", studentId: null, classFilter: "", lbClass: "",
     resultExam: "", lbExam: "", detailExam: "",
+    analyticsClass: "", analyticsExam: "",
     adminTab: "org", entryExam: "", entryClass: "",
     editStudent: null, editExam: null,
     importMode: "marks", impClass: "", impExam: "", impSubject: "", preview: null
@@ -256,6 +257,188 @@
       .map(s => ({ s, st: studentStats(s.id, examId) }))
       .filter(x => x.st.pct != null)
       .sort((a, b) => compareRank(a,b,true));
+  }
+
+  /* ================= PERFORMANCE INSIGHTS =================
+     Derived from existing published marks; no new database tables or external
+     AI services. Missing results count as zero for official cumulative totals,
+     but are tracked separately from recorded performance for revision advice. */
+  const percent = (o,m) => m > 0 ? Math.round(o/m*1000)/10 : null;
+  const pctText = pct => pct == null ? "—" : fmt(pct) + "%";
+  const signedDelta = delta => delta == null ? "—" : (delta > 0 ? "+" : "") + fmt(delta) + " pp";
+  const clampPct = v => Math.min(100,Math.max(0,Number(v)||0));
+  const newPerf = () => ({obt:0,mx:0,recordedObt:0,recordedMx:0,expected:0,recorded:0,below50:0});
+  function addPerf(bucket,mark,max) {
+    bucket.mx += max;
+    bucket.expected++;
+    if (mark) {
+      const n=Number(mark.obtained);
+      bucket.obt += n;
+      bucket.recordedObt += n;
+      bucket.recordedMx += max;
+      bucket.recorded++;
+      if(n < max*.5) bucket.below50++;
+    }
+  }
+  const observedPct = b => percent(b.recordedObt,b.recordedMx);
+  const cumulativePct = b => percent(b.obt,b.mx);
+  const remainingMarks = b => b.expected - b.recorded;
+
+  // Each eligible student/subject/test is counted exactly once. The same
+  // elective and class rules as the leaderboard are reused.
+  function performanceScope(cid, examId=null) {
+    const index = rankingIndex();
+    const exams = examsFor(cid).filter(ex => (examId==null || ex.id===examId) && publishedSubjects(ex,cid).length);
+    const all = newPerf(), bySubject=new Map(), byExam=new Map(), byStudent=new Map();
+    function bucket(map,key,meta) {
+      if(!map.has(key)) map.set(key,{...newPerf(),...meta});
+      return map.get(key);
+    }
+    for (const student of classStudents(cid)) {
+      const sr=bucket(byStudent,student.id,{student,subjects:new Map(),tests:new Map()});
+      for (const ex of exams) {
+        const subs=expectedSubjects(ex,student);
+        if (!subs.length) continue;
+        const eb=bucket(byExam,ex.id,{exam:ex,eligible:0,participants:0});
+        const er=bucket(sr.tests,ex.id,{exam:ex});
+        eb.eligible++;
+        for (const sj of subs) {
+          const mark=index.byCell.get(student.id+"|"+ex.id+"|"+sj.id);
+          const max=maxOf(ex,sj.id);
+          const sb=bucket(bySubject,sj.id,{subject:sj});
+          const ss=bucket(sr.subjects,sj.id,{subject:sj});
+          for(const b of [all,sr,eb,er,sb,ss]) addPerf(b,mark,max);
+        }
+        if(er.recorded) eb.participants++;
+      }
+    }
+    return {all,exams,bySubject,byExam,byStudent};
+  }
+
+  function insightMetric(label,value,note,tone="navy") {
+    return `<div class="insight-metric ${tone}"><div class="insight-label">${esc(label)}</div><div class="insight-value">${esc(value)}</div><div class="insight-note">${esc(note)}</div></div>`;
+  }
+
+  function metricBar(pct,reference=null,empty=false) {
+    return `<span class="insight-track ${empty ? "unrecorded" : ""}" aria-hidden="true">
+      <span class="insight-fill ${pct == null ? "" : pct>=60 ? "strong-score" : pct>=50 ? "border-score" : "review-score"}" style="width:${clampPct(pct)}%"></span>
+      ${reference==null ? "" : `<span class="insight-marker" style="left:${clampPct(reference)}%"></span>`}
+    </span>`;
+  }
+
+  function studentProgressHTML(student,test) {
+    const scope=performanceScope(student.class_id,test ? test.id : null);
+    const sr=scope.byStudent.get(student.id);
+    const ordered=scope.exams.slice();
+    const dated=ordered.every(ex=>ex.exam_date);
+    ordered.sort(dated ? (a,b)=>a.exam_date.localeCompare(b.exam_date)||a.id-b.id : (a,b)=>a.id-b.id);
+    const rows=sr ? ordered.map(ex=>{
+      const data=sr.tests.get(ex.id);
+      if(!data) return null;
+      const rank=classRanking(student.class_id,ex.id);
+      return {ex,data,pct:cumulativePct(data),avg:cumulativePct(scope.byExam.get(ex.id)),rank:rank.findIndex(x=>x.s.id===student.id)+1,rankTotal:rank.length};
+    }).filter(Boolean) : [];
+    if (!rows.length) return `<section class="card" id="studentProgress"><div class="card-head"><h3>📈 Student progress</h3><span class="card-note">${test ? esc(test.name) : "All published tests"}</span></div><div class="empty">Progress charts will appear when this student's applicable test results are published.</div></section>`;
+    const latest=rows[rows.length-1];
+    // Compare only complete tests, never report a missed result as a
+    // learning decline. Use exam dates if all exist, else creation order.
+    const complete=rows.filter(x=>x.data.expected===x.data.recorded && x.data.recorded>0);
+    const prev=complete.length>1 ? complete[complete.length-2] : null;
+    const last=complete[complete.length-1];
+    const delta=prev ? Math.round((last.pct-prev.pct)*10)/10 : null;
+    const rankDelta=prev && prev.rank && last.rank ? prev.rank-last.rank : null;
+    const subRows=[...sr.subjects.values()].sort((a,b)=>(observedPct(b)??-1)-(observedPct(a)??-1));
+    const focus=subRows.filter(x=>x.recorded && observedPct(x)<60).sort((a,b)=>observedPct(a)-observedPct(b))[0];
+    return `<section class="card" id="studentProgress">
+      <div class="card-head"><h3>📈 Student progress dashboard</h3><span class="card-note">${test ? "Selected test: "+esc(test.name) : "All published tests · click any test to explore"}</span></div>
+      <div class="card-body">
+        <div class="insight-grid">
+          ${insightMetric("Latest test",pctText(latest.pct),`${fmt(latest.data.obt)}/${fmt(latest.data.mx)} · ${latest.data.recorded ? latest.ex.name : "Not recorded"}`)}
+          ${insightMetric("Score change",signedDelta(delta),prev ? `${prev.ex.name} → ${last.ex.name}` : "Needs two complete tests",delta==null?"navy":delta>=0?"positive":"review")}
+          ${insightMetric("Latest test rank",latest.rank ? "#"+latest.rank+" / "+latest.rankTotal : "—",rankDelta==null ? "Class position for latest applicable test" : rankDelta===0 ? "No position change in last two complete tests" : rankDelta>0 ? `Up ${rankDelta} place${rankDelta===1?"":"s"} (complete tests)` : `Down ${-rankDelta} place${rankDelta===-1?"":"s"} (complete tests)`,rankDelta!=null&&rankDelta>0?"positive":"navy")}
+          ${insightMetric("Results recorded",sr.recorded+" / "+sr.expected,"Subject-test results · missing ≠ confirmed absence",remainingMarks(sr)?"review":"positive")}
+        </div>
+        <div class="insight-heading"><h4>Test-by-test performance</h4><span class="card-note">Bars = test score · gold marker = class average</span></div>
+        <div class="insight-list" id="progressTimeline">
+        ${rows.map(row=>`<button type="button" class="insight-test-row" data-act="progress-test" data-id="${row.ex.id}" aria-label="${esc(row.ex.name)}: ${fmt(row.data.obt)} out of ${fmt(row.data.mx)}, class rank ${row.rank||"unavailable"}. View test">
+          <span class="insight-row-label"><strong>${esc(row.ex.name)}</strong><small>${esc(row.ex.exam_date || "Date not set")} · ${row.data.recorded===0 ? "Not recorded" : row.data.recorded<row.data.expected ? "Some marks not recorded" : "Recorded"}</small></span>
+          <span class="insight-bar-wrap">${metricBar(row.pct,row.avg,!row.data.recorded)}<small>Class avg: ${pctText(row.avg)}</small></span>
+          <span class="insight-row-score"><strong>${pctText(row.pct)}</strong><small>${fmt(row.data.obt)}/${fmt(row.data.mx)} · rank ${row.rank||"—"}/${row.rankTotal}</small></span>
+        </button>`).join("")}
+        </div>
+        <p class="insight-explanation">Tests are ordered by exam date when available for every test; otherwise by creation order. Percentages support comparison across different test totals. A change between tests does not prove a change in ability; test difficulty and content may differ. Missing published marks count as zero in official scores but are not treated as confirmed absences.</p>
+        <div class="insight-heading"><h4>Subject performance</h4><span class="card-note">Recorded scores only for revision guidance</span></div>
+        <div class="insight-list">${subRows.map(b=>`<div class="insight-subject-row">
+          <span class="insight-row-label"><strong>${esc(b.subject.name)}</strong><small>${b.recorded}/${b.expected} marks recorded</small></span>
+          <span class="insight-bar-wrap">${metricBar(observedPct(b))}<small>Recorded results only</small></span>
+          <span class="insight-row-score"><strong>${pctText(observedPct(b))}</strong><small>${b.recorded ? fmt(b.recordedObt)+"/"+fmt(b.recordedMx) : "No recorded score"}</small></span>
+        </div>`).join("")}</div>
+        <div class="insight-callout ${focus?"attention":"success"}"><strong>${focus ? "Revision focus: "+esc(focus.subject.name) : subRows.some(b=>b.recorded) ? "Keep up the practice" : "Results needed"}</strong><p>${focus ? "Recorded average is "+pctText(observedPct(focus))+". Review recent mistakes and attempt a short practice set." : subRows.some(b=>b.recorded) ? "No recorded subject average is currently below the 60% revision threshold." : "Add recorded marks to identify subjects that may benefit from revision."} ${remainingMarks(sr) ? "Check the "+remainingMarks(sr)+" unrecorded mark(s) separately." : ""}</p></div>
+      </div>
+    </section>`;
+  }
+
+  /* Private teacher dashboard. All recommendations are transparent rules,
+     calculated on-device from scores. No inferred topic or attendance claims. */
+  function adminAnalytics() {
+    if(!Auth.isSignedIn()) return "";
+    const classes=state.classes;
+    if(!classes.length) return `<div class="card"><div class="empty">Add a class to begin analyzing results.</div></div>`;
+    if(!classes.some(c=>c.id===ui.analyticsClass)) {ui.analyticsClass=classes[0].id;ui.analyticsExam="";}
+    const cid=ui.analyticsClass, test=selectedClassExam(cid,"analyticsExam");
+    const scope=performanceScope(cid,test ? test.id : null);
+    const assessed=[...scope.byStudent.values()].filter(r=>r.mx>0);
+    const subjects=[...scope.bySubject.values()].sort((a,b)=>(observedPct(a)??Infinity)-(observedPct(b)??Infinity));
+    const tests=[...scope.byExam.values()].sort((a,b)=>(observedPct(a)??Infinity)-(observedPct(b)??Infinity));
+    const focusSubject=subjects.find(b=>b.recorded && observedPct(b)<60);
+    const focusTest=tests.find(b=>b.recorded && observedPct(b)<60);
+    // Separate low recorded marks from missing results so absence isn't
+    // misidentified as a conceptual weakness.
+    const support=assessed.map(b=>{
+      const low=observedPct(b)!=null && observedPct(b)<50;
+      const missing=remainingMarks(b);
+      const flags=[];
+      if(low) flags.push("Recorded score below 50%");
+      if(missing) flags.push(missing+" unrecorded mark"+(missing===1?"":"s"));
+      const weak=[...b.subjects.values()].filter(x=>x.recorded&&observedPct(x)<60).sort((a,c)=>observedPct(a)-observedPct(c))[0];
+      return {...b,low,missing,flags,weak};
+    }).filter(b=>b.flags.length).sort((a,b)=>Number(b.low)-Number(a.low)||(observedPct(a)??101)-(observedPct(b)??101)||b.missing-a.missing);
+    const passed=assessed.filter(b=>cumulativePct(b)>=50).length;
+    const lowRecorded=support.filter(b=>b.low).length;
+    const scopeTitle=test ? test.name : "All published tests";
+    return `<section id="teacherAnalytics">
+      <div class="card"><div class="card-head"><h3>🧠 Teacher performance analytics</h3><span class="badge navy">Admin only</span></div>
+        <div class="card-body"><div class="toolbar">
+          <div class="field test-picker-field"><label for="analyticsClass">Class</label><select id="analyticsClass" class="input" data-change="analytics-class">${classes.map(c=>`<option value="${c.id}" ${c.id===cid?"selected":""}>${esc(c.name)}</option>`).join("")}</select></div>
+          <div class="card-note">Select a class and analyze all published tests or one test.</div>
+        </div></div>
+      </div>
+      ${publicTestPicker(cid,"analyticsExam","analyticsTest")}
+      ${!scope.all.expected ? `<div class="card"><div class="empty">No published applicable results for ${esc(className(cid))} in ${esc(scopeTitle)} yet. Add marks to see analytics.</div></div>` : `
+      <div class="insight-grid">
+        ${insightMetric("Class average",pctText(cumulativePct(scope.all)),`${scopeTitle} · includes missing as zero`)}
+        ${insightMetric("Official pass rate",pctText(percent(passed,assessed.length)),`${passed}/${assessed.length} students at 50%+`,"positive")}
+        ${insightMetric("Needs score review",String(lowRecorded),"Recorded performance below 50%",lowRecorded?"review":"positive")}
+        ${insightMetric("Unrecorded entries",String(remainingMarks(scope.all)),`${scope.all.recorded}/${scope.all.expected} applicable marks recorded`,remainingMarks(scope.all)?"review":"positive")}
+      </div>
+      <div class="card"><div class="card-head"><h3>Suggested revision priorities</h3><span class="card-note">60% recorded average review threshold</span></div><div class="card-body insight-priorities">
+        <div class="insight-callout ${focusSubject?"attention":"success"}"><strong>${focusSubject ? "Subject to revise: "+esc(focusSubject.subject.name) : "Subject performance on track"}</strong><p>${focusSubject ? pctText(observedPct(focusSubject))+" recorded average; review common mistakes in this subject and assign targeted practice." : "No published subject's recorded average is below 60% in this selection."}</p></div>
+        <div class="insight-callout ${focusTest?"attention":"success"}"><strong>${focusTest ? "Assessment to revisit: "+esc(focusTest.exam.name) : "Test performance on track"}</strong><p>${focusTest ? pctText(observedPct(focusTest))+" recorded average; revisit the topics covered by this assessment. Question-level marks are needed to identify exact topics." : "No selected assessment has a recorded average below 60%."}</p></div>
+        ${remainingMarks(scope.all) ? `<div class="insight-callout attention"><strong>Check ${remainingMarks(scope.all)} unrecorded marks</strong><p>Verify absences or incomplete entry before concluding that a student needs academic remediation.</p></div>` : ""}
+      </div></div>
+      <div class="grid-2 analytics-grid">
+        <div class="card"><div class="card-head"><h3>Subject analysis</h3><span class="card-note">Recorded scores · lowest first</span></div><div class="card-body insight-list">
+          ${subjects.map(b=>`<div class="insight-subject-row"><span class="insight-row-label"><strong>${esc(b.subject.name)}</strong><small>${b.below50} result${b.below50===1?"":"s"} below 50%</small></span><span class="insight-bar-wrap">${metricBar(observedPct(b))}<small>${b.recorded}/${b.expected} recorded</small></span><span class="insight-row-score"><strong>${pctText(observedPct(b))}</strong><small>${observedPct(b)==null?"No score":observedPct(b)<60?"Review":"On track"}</small></span></div>`).join("") || '<div class="empty">No applicable subjects.</div>'}
+        </div></div>
+        <div class="card"><div class="card-head"><h3>Test analysis</h3><span class="card-note">Recorded scores · lowest first</span></div><div class="card-body insight-list">
+          ${tests.map(b=>`<button type="button" class="insight-test-row" data-act="analytics-test" data-id="${b.exam.id}"><span class="insight-row-label"><strong>${esc(b.exam.name)}</strong><small>${esc(b.exam.exam_date||"Date not set")} · ${b.participants}/${b.eligible} students recorded</small></span><span class="insight-bar-wrap">${metricBar(observedPct(b))}<small>${b.recorded}/${b.expected} marks recorded</small></span><span class="insight-row-score"><strong>${pctText(observedPct(b))}</strong><small>${observedPct(b)==null?"No score":observedPct(b)<60?"Review":"On track"}</small></span></button>`).join("") || '<div class="empty">No published tests.</div>'}
+        </div></div>
+      </div>
+      <div class="card"><div class="card-head"><h3>Student support list</h3><span class="card-note">${support.length} students flagged for score review or missing results</span></div><div class="table-wrap"><table class="table"><thead><tr><th>Student</th><th class="num">Recorded score</th><th class="num">Official score</th><th>Status / next step</th><th></th></tr></thead><tbody>
+        ${support.map(b=>`<tr><td><strong>${esc(b.student.name)}</strong><div class="card-note">${esc(b.student.roll_no)}</div></td><td class="num">${pctText(observedPct(b))}</td><td class="num">${fmt(b.obt)}/${fmt(b.mx)}</td><td>${b.flags.map(f=>`<span class="badge ${f.includes("below")?"grade-f":"gold"}">${esc(f)}</span>`).join(" ")}<div class="card-note">${b.low&&b.weak ? "Review "+esc(b.weak.subject.name)+". " : ""}${b.missing ? "Verify missing entries." : "Provide focused feedback."}</div></td><td><button type="button" class="btn-link" data-act="open-student" data-id="${b.student.id}" data-exam="${test?test.id:""}">Progress →</button></td></tr>`).join("") || '<tr><td colspan="5" class="empty">No students meet these review criteria.</td></tr>'}
+      </tbody></table></div></div>
+      <p class="insight-explanation">Analytics uses existing marks, not predictive AI. Official ranking includes unrecorded published marks as zero; learning recommendations use recorded scores only. Test labels identify assessments, not individual weak questions. No notifications or records are changed.</p>`}
+    </section>`;
   }
 
   function schoolStats() {
@@ -594,6 +777,8 @@
       </div>
     </div>
 
+    ${studentProgressHTML(s,test)}
+
     <div class="card">
       <div class="card-head"><h3>Marks Sheet</h3>
         <span class="card-note">Obtained / max · missing marks count as zero once results are recorded</span></div>
@@ -783,8 +968,8 @@
                    autocomplete="current-password" placeholder="••••••••"></div>
           <button class="btn navy btn-block" type="submit">Sign In</button>
         </form>
-        <div class="auth-note">${Auth.dbUnreachable()
-          ? "⚠️ <strong>Cannot reach Supabase</strong> — the <code class=\"inline\">SUPABASE_URL</code> in config.js looks wrong. It must be exactly <code class=\"inline\">https://xxxx.supabase.co</code>. Fix it and reload."
+        <div class="auth-note">${DB.cloudBroken
+          ? "⚠️ <strong>Cannot reach Supabase</strong> — check the connection and Supabase project configuration, then reload."
           : Auth.isDemo()
             ? "📁 <strong>Demo mode</strong> — sample data lives only in this browser, so any email &amp; password will work here."
             : "🔒 Only authorized staff can manage classes, students and marks."}</div>
@@ -831,13 +1016,15 @@
       ["students", "Students"],
       ["exams", "Exams"],
       ["marks", "Marks Entry"],
-      ["import", "Excel Import"]
+      ["import", "Excel Import"],
+      ["analytics", "📊 Analytics"]
     ];
     let body = "";
     if (ui.adminTab === "org") body = adminOrg();
     else if (ui.adminTab === "students") body = adminStudents();
     else if (ui.adminTab === "exams") body = adminExams();
     else if (ui.adminTab === "marks") body = adminMarks();
+    else if (ui.adminTab === "analytics") body = adminAnalytics();
     else body = adminImport();
 
     return `
@@ -1806,6 +1993,15 @@
     const v = el.dataset.v;
 
     if (act === "weekly-report") { openWeeklyReport(id); return; }
+    if (act === "progress-test") {
+      const student = stuMap().get(ui.studentId);
+      if (student && examsFor(student.class_id).some(ex=>ex.id===id)) ui.detailExam=id;
+      route(); return;
+    }
+    if (act === "analytics-test" && Auth.isSignedIn()) {
+      if (examsFor(ui.analyticsClass).some(ex=>ex.id===id)) ui.analyticsExam=id;
+      route(); return;
+    }
     if (act === "open-student") {
       ev.preventDefault();
       ui.studentId = id;
@@ -2002,9 +2198,13 @@
     if (el) {
       if (el.dataset.change === "public-test") {
         const key = el.dataset.testKey;
-        if (["resultExam","lbExam","detailExam"].includes(key)) ui[key] = el.value === "" ? "" : Number(el.value);
+        if (["resultExam","lbExam","detailExam","analyticsExam"].includes(key)) ui[key] = el.value === "" ? "" : Number(el.value);
         route();
         return;
+      }
+      if (el.dataset.change === "analytics-class") {
+        if (Auth.isSignedIn()) {ui.analyticsClass=Number(el.value);ui.analyticsExam="";}
+        route(); return;
       }
       if (el.dataset.change === "entry-exam") ui.entryExam = Number(el.value);
       if (el.dataset.change === "entry-class") ui.entryClass = Number(el.value);
