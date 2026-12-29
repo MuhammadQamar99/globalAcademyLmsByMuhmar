@@ -1,0 +1,72 @@
+// Run: npm install --no-save jsdom xlsx && node global-academy/tests/dom-class-tests.cjs
+// Uses real app JS and DOM events in an isolated demo session, no live data.
+const {JSDOM}=require("jsdom");
+const XLSX=require("xlsx");
+const assert=require("node:assert/strict");
+const fs=require("node:fs"), path=require("node:path");
+const root=path.resolve(__dirname,"..");
+const read=name=>fs.readFileSync(path.join(root,name),"utf8");
+const dom=new JSDOM(read("index.html"),{url:"https://demo.invalid/#/leaderboard",runScripts:"outside-only",pretendToBeVisual:true});
+const w=dom.window,d=w.document;
+const fixture={
+ classes:[{id:1,name:"Class 9"},{id:2,name:"Class 10"},{id:3,name:"Class 11"}],
+ subjects:[{id:1,class_id:1,name:"Computer Science"},{id:2,class_id:2,name:"Computer Science"},{id:3,class_id:3,name:"Computer Science"},{id:4,class_id:1,name:"Math"}],
+ students:[{id:1,class_id:1,name:"Iman Example",roll_no:"9-1"},{id:2,class_id:1,name:"Ali Example",roll_no:"9-2"},{id:3,class_id:2,name:"Ali Example",roll_no:"9-2"},{id:4,class_id:3,name:"Year One Example",roll_no:"11-1"}],
+ exams:[{id:1,class_id:1,name:"Class 9 Test 1",max_marks:30,exam_date:"2026-12-28"},{id:2,class_id:2,name:"Class 10 Test",max_marks:30},{id:3,class_id:3,name:"Class 11 Test",max_marks:30}],
+ marks:[{id:1,student_id:1,exam_id:1,subject_id:1,obtained:29},{id:2,student_id:2,exam_id:1,subject_id:1,obtained:27},{id:3,student_id:3,exam_id:2,subject_id:2,obtained:20},{id:4,student_id:4,exam_id:3,subject_id:3,obtained:23}],
+ exam_subject_max:[],seq:{classes:3,subjects:4,students:4,exams:3,marks:4}
+};
+w.APP_CONFIG={};w.XLSX=XLSX;w.scrollTo=()=>{};w.HTMLElement.prototype.scrollIntoView=()=>{};
+w.localStorage.setItem("ga_demo_db_v1",JSON.stringify(fixture));
+w.localStorage.setItem("ga_auth_session_v1",JSON.stringify({access_token:"demo",email:"demo@example.test",expires_at:4102444800,demo:true}));
+w.fetch=()=>{throw Error("Network is disabled for demo tests");};
+let err;w.addEventListener("error",e=>{err=e.error||Error(e.message);});
+w.eval(read("auth.js")+"\n"+read("db.js")+"\n"+read("app.js"));
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const q=sel=>{const el=d.querySelector(sel);assert.ok(el,"Missing "+sel);return el;};
+const db=()=>JSON.parse(w.localStorage.getItem("ga_demo_db_v1"));
+const text=sel=>q(sel).textContent;
+async function waitFor(fn,desc){for(let i=0;i<80;i++){if(err)throw err;if(fn())return;await sleep(20);}throw Error("Timed out: "+desc);}
+async function click(sel){q(sel).click();await sleep(30);}
+function fill(sel,v){q(sel).value=v;}
+async function select(sel,v){fill(sel,v);q(sel).dispatchEvent(new w.Event("change",{bubbles:true}));await sleep(30);}
+async function submit(sel){q(sel).dispatchEvent(new w.Event("submit",{bubbles:true,cancelable:true}));await sleep(30);}
+async function goto(hash){w.location.hash=hash;await sleep(30);}
+async function upload(file){const node=q("#fileInput");Object.defineProperty(node,"files",{value:[file],configurable:true});node.dispatchEvent(new w.Event("change",{bubbles:true}));await waitFor(()=>d.querySelector("#previewBox .card"),"import preview");}
+const csvFile=csv=>({name:"marks.csv",text:async()=>csv});
+function excelFile(rows){const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet(rows),"Marks");const buf=XLSX.write(wb,{bookType:"xlsx",type:"array"});return {name:"marks.xlsx",arrayBuffer:async()=>buf};}
+(async()=>{
+ await waitFor(()=>d.querySelector("[data-act=lb]"),"leaderboard");
+ await click('[data-act=lb][data-v="1"]');assert.match(text(".podium-item"),/Iman Example/);
+ await goto("#/admin");await click('[data-act=tab][data-v=exams]');
+ fill('#examForm [name=name]',"Class 9 Test 2");fill('#examForm [name=max_marks]',"15");fill('#examForm [name=class_id]',"1");await submit("#examForm");
+ const test=db().exams.find(e=>e.name==="Class 9 Test 2");assert.equal(test.class_id,1);
+ await click('[data-act=tab][data-v=marks]');
+ await select('[data-change=entry-class]',"2");assert.doesNotMatch(text('[data-change=entry-exam]'),/Class 9 Test/);
+ await select('[data-change=entry-class]',"3");assert.doesNotMatch(text('[data-change=entry-exam]'),/Class 9 Test/);
+ await select('[data-change=entry-class]',"1");await select('[data-change=entry-exam]',String(test.id));assert.doesNotMatch(text('[data-change=entry-exam]'),/Class 10 Test|Class 11 Test/);
+ fill('#quickResultForm [name=name]',"Ali Example");fill('#quickResultForm [name=obtained]',"14");await submit("#quickResultForm");
+ assert.equal(db().marks.find(m=>m.student_id===2&&m.exam_id===test.id).obtained,14);
+ await goto("#/leaderboard");await click('[data-act=lb][data-v="1"]');
+ assert.match(text(".podium-item"),/Ali Example/);assert.match(text(".podium-item"),/41\/45/);
+ assert.match(d.querySelectorAll(".podium-item")[1].textContent,/29\/45/);assert.match(d.querySelectorAll(".podium-item")[1].textContent,/1\/2 tests/);
+ await click('tr[data-act=open-student][data-id="1"]');assert.match(text(".stat-strip"),/29 \/ 45/);assert.match(text(".stat-strip"),/1 \/ 2/);assert.doesNotMatch(text("#view"),/Class 10 Test/);
+ await goto("#/admin");await click('[data-act=tab][data-v=import]');await select("#impClass","1");await select("#impExam",String(test.id));await select("#impSubject","1");
+ await upload(csvFile("Roll No,Name,Marks\n9-1,Wrong Name,13\n"));assert.match(text("#previewBox"),/different name/);await click("[data-act=cancel-import]");
+ await upload(excelFile([["Name","Obtained Marks"],["Ali Example",13.5],["New Example",12]]));
+ assert.match(text("#previewBox"),/1 new student/);await click("[data-act=confirm-import]");
+ let data=db();const added=data.students.find(s=>s.name==="New Example");assert.equal(added.class_id,1);assert.match(added.roll_no,/^AUTO-/);
+ assert.equal(data.students.filter(s=>s.name==="Ali Example"&&s.class_id===1).length,1);
+ assert.equal(data.marks.find(m=>m.student_id===2&&m.exam_id===1).obtained,27);assert.equal(data.marks.find(m=>m.student_id===2&&m.exam_id===test.id).obtained,13.5);
+ assert.equal(data.marks.find(m=>m.student_id===3&&m.exam_id===2).obtained,20);
+ // Reimport CSV and XLSX use the same class-local identity and upsert logic.
+ await upload(csvFile("Name,Obtained Marks\nAli Example,13.5\nNew Example,12\n"));await click("[data-act=confirm-import]");
+ data=db();assert.equal(data.students.filter(s=>s.name==="New Example").length,1);assert.equal(data.marks.filter(m=>m.student_id===added.id&&m.exam_id===test.id).length,1);
+ await click('[data-act=tab][data-v=marks]');await select('[data-change=entry-class]',"1");await select('[data-change=entry-exam]',String(test.id));
+ fill('#quickResultForm [name=name]',"Manual Example");fill('#quickResultForm [name=obtained]',"11.5");await submit("#quickResultForm");
+ data=db();const manual=data.students.find(s=>s.name==="Manual Example");assert.equal(manual.class_id,1);assert.equal(data.marks.find(m=>m.student_id===manual.id&&m.exam_id===test.id).obtained,11.5);
+ await goto("#/leaderboard");await click('[data-act=lb][data-v="1"]');
+ assert.match(text(".podium-item"),/40.5\/45/);assert.match(d.querySelectorAll(".podium-item")[1].textContent,/29\/45/);
+ assert.equal(err,undefined);
+ console.log("PASS: class-specific exams, 30+15 cumulative rank, missing scores, results detail, manual enrollment/updates, actual XLSX and CSV import, conflict rejection, and duplicate-free re-import.");
+})().catch(e=>{console.error(e);process.exitCode=1;}).finally(()=>w.close());

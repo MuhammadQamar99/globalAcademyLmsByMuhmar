@@ -176,8 +176,17 @@ const DB = (() => {
 
   async function list(table) {
     if (mode === "cloud") {
-      const order = table === "parent_contacts" || table === "exam_subject_max" ? "" : "&order=id";
-      return rest("/rest/v1/" + table + "?select=*" + order);
+      // PostgREST commonly caps individual requests at 1,000 rows.
+      // Read all pages in stable order so older tests never disappear.
+      const order = table === "parent_contacts" ? "student_id" :
+        table === "exam_subject_max" ? "exam_id,subject_id" : "id";
+      const result = [];
+      for (;;) {
+        const page = await rest("/rest/v1/" + table + "?select=*&order=" + order +
+          "&limit=500&offset=" + result.length);
+        if (!page.length) return result;
+        result.push(...page);
+      }
     }
     return (demoDB[table] || []).map(r => Object.assign({}, r));
   }
@@ -300,16 +309,13 @@ const DB = (() => {
   /* Replace all marks of (exam, students) with the given rows */
   async function replaceMarks(examId, studentIds, rows) {
     if (mode === "cloud") {
-      if (studentIds.length) {
-        await removeWhere("marks", { exam_id: examId, student_id: studentIds });
-      }
-      if (rows.length) {
-        await rest("/rest/v1/marks", {
-          method: "POST",
-          headers: await headers({ "Prefer": "return=minimal" }),
-          body: JSON.stringify(rows)
-        });
-      }
+      // Write valid scores first. Only remove records explicitly cleared
+      // from this exam after the upsert succeeds, never wipe history first.
+      const wanted = new Set(rows.map(r => r.student_id + "|" + r.subject_id));
+      const old = (await list("marks")).filter(m => m.exam_id === examId && studentIds.includes(m.student_id));
+      if (rows.length) await upsert("marks", rows, "student_id,exam_id,subject_id");
+      const cleared = old.filter(m => !wanted.has(m.student_id + "|" + m.subject_id)).map(m => m.id);
+      for (let i = 0; i < cleared.length; i += 100) await removeWhere("marks", { id: cleared.slice(i,i+100) });
       return;
     }
     demoDB.marks = demoDB.marks.filter(m =>

@@ -33,7 +33,7 @@
     search: "", studentId: null, classFilter: "", lbClass: "",
     adminTab: "org", entryExam: "", entryClass: "",
     editStudent: null, editExam: null,
-    importMode: "marks", impClass: "", impExam: "", preview: null
+    importMode: "marks", impClass: "", impExam: "", impSubject: "", preview: null
   };
 
   async function loadAll() {
@@ -65,6 +65,24 @@
     state.ready = true;
   }
 
+  /* Rebuilt on every refresh; avoid scanning all marks for every student. */
+  let rankedMarks = null;
+  function rankingIndex() {
+    if (rankedMarks && rankedMarks.source === state.marks && rankedMarks.students === state.students) return rankedMarks;
+    const byStudent = new Map(), byExamClass = new Map(), byCell = new Map();
+    const students = new Map(state.students.map(s => [s.id,s]));
+    for (const mark of state.marks) {
+      const st = students.get(mark.student_id); if (!st) continue;
+      const key = mark.exam_id + "|" + st.class_id;
+      if (!byExamClass.has(key)) byExamClass.set(key,new Set());
+      byExamClass.get(key).add(mark.subject_id);
+      if (!byStudent.has(st.id)) byStudent.set(st.id,[]);
+      byStudent.get(st.id).push(mark);
+      byCell.set(st.id + "|" + mark.exam_id + "|" + mark.subject_id,mark);
+    }
+    return rankedMarks = {source:state.marks,students:state.students,byStudent,byExamClass,byCell,stats:new Map()};
+  }
+
   /* lookups */
   const classMap = () => new Map(state.classes.map(c => [c.id, c]));
   const subjMap = () => new Map(state.subjects.map(s => [s.id, s]));
@@ -75,12 +93,33 @@
     .filter(s => s.class_id === cid)
     .sort((a, b) => String(a.roll_no).localeCompare(String(b.roll_no)));
 
-  /* Exams for a class: its own, those for all classes, and any its students
-     already have marks in (so saved marks never become invisible) */
+  /* New tests belong to exactly one class. A legacy shared exam is visible
+     only in classes with existing marks; preserve historical records. */
   function examsFor(cid) {
-    const ids = new Set(classStudents(cid).map(s => s.id));
-    const marked = new Set(state.marks.filter(m => ids.has(m.student_id)).map(m => m.exam_id));
-    return state.exams.filter(e => e.class_id == null || e.class_id === cid || marked.has(e.id));
+    const index = rankingIndex();
+    return state.exams.filter(e => e.class_id === cid || (e.class_id == null && index.byExamClass.has(e.id + "|" + cid)));
+  }
+
+  // Count a subject-test once marks have been recorded for any student in
+  // this class. Blank/unrecorded marks contribute zero, not a smaller max.
+  // Do not count unrelated subjects or a newly created, unpublished test.
+  function publishedSubjects(exam, cid) {
+    const marked = rankingIndex().byExamClass.get(exam.id + "|" + cid) || new Set();
+    return classSubjects(cid).filter(sj => marked.has(sj.id));
+  }
+
+  function expectedSubjects(exam, student) {
+    const published = publishedSubjects(exam, student.class_id);
+    const pair = electivePair(student.class_id);
+    if (!pair) return published;
+    const chosen = studentElective(student.id, pair, exam.id);
+    const electives = published.filter(sj => pair.includes(sj));
+    const common = published.filter(sj => !pair.includes(sj));
+    // Unknown elective: one published elective counts; when both are
+    // published, count one slot (never both) using the larger maximum.
+    const elective = chosen ? electives.find(sj => sj.id === chosen) :
+      electives.sort((a,b) => maxOf(exam,b.id) - maxOf(exam,a.id))[0];
+    return elective ? [...common, elective] : common;
   }
 
   const examOptions = (exams, selected) => exams.map(e =>
@@ -112,8 +151,8 @@
     const ids = pair.map(sj => sj.id);
     const order = m => m.exam_id === examId
       ? state.exams.length : state.exams.findIndex(e => e.id === m.exam_id);
-    const found = state.marks
-      .filter(m => m.student_id === sid && ids.includes(m.subject_id))
+    const found = (rankingIndex().byStudent.get(sid) || [])
+      .filter(m => ids.includes(m.subject_id))
       .sort((a, b) => order(b) - order(a) || Number(b.obtained) - Number(a.obtained));
     return found.length ? found[0].subject_id : null;
   }
@@ -138,44 +177,60 @@
       if (slot.subjects.length === 1) return slot.subjects;
       const taken = slot.subjects.filter(sj =>
         state.marks.some(m => m.student_id === s.id && m.subject_id === sj.id));
-      return taken.length ? taken : [{ id: null, name: slot.name }];
+      if (taken.length) return taken;
+      const expected = examsFor(s.class_id).flatMap(ex => expectedSubjects(ex, s)).filter(sj => slot.subjects.includes(sj));
+      const unique = [...new Map(expected.map(sj => [sj.id,sj])).values()];
+      return unique.length ? unique : [{ id: null, name: slot.name }];
     });
   }
 
   function studentStats(sid) {
-    let obt = 0, mx = 0;
+    const index = rankingIndex();
+    if (index.stats.has(sid)) return index.stats.get(sid);
+    const student = state.students.find(s => s.id === sid);
+    let obt = 0, mx = 0, taken = 0;
     const perSubj = {}, perExam = {};
-    for (const m of state.marks) {
-      if (m.student_id !== sid) continue;
-      const ex = state.exams.find(e => e.id === m.exam_id);
-      if (!ex) continue;
-      const o = Number(m.obtained), x = maxOf(ex, m.subject_id);
-      obt += o; mx += x;
-      const ps = perSubj[m.subject_id] || (perSubj[m.subject_id] = { obt: 0, mx: 0 });
-      ps.obt += o; ps.mx += x;
-      const pe = perExam[m.exam_id] || (perExam[m.exam_id] = { obt: 0, mx: 0, n: 0 });
-      pe.obt += o; pe.mx += x; pe.n++;
+    if (student) for (const exam of examsFor(student.class_id)) {
+      const subjects = expectedSubjects(exam, student);
+      if (!subjects.length) continue;
+      const pe = perExam[exam.id] = { obt: 0, mx: 0, n: 0 };
+      for (const sj of subjects) {
+        const mark = index.byCell.get(sid + "|" + exam.id + "|" + sj.id);
+        const o = mark ? Number(mark.obtained) : 0, x = maxOf(exam, sj.id);
+        obt += o; mx += x;
+        const ps = perSubj[sj.id] || (perSubj[sj.id] = { obt: 0, mx: 0 });
+        ps.obt += o; ps.mx += x;
+        pe.obt += o; pe.mx += x;
+        if (mark) pe.n++;
+      }
+      if (pe.n) taken++;
     }
     const pct = mx ? Math.round(1000 * obt / mx) / 10 : null;
-    return { obt, mx, pct, grade: gradeOf(pct), perSubj, perExam };
+    const result = { obt, mx, pct, grade: gradeOf(pct), perSubj, perExam, taken, tests: Object.keys(perExam).length };
+    index.stats.set(sid,result);
+    return result;
+  }
+
+  // Across classes use cumulative percentage to normalize different test
+  // totals; within a class rank by total earned marks, then exact percentage.
+  function compareRank(a, b, sameClass) {
+    return (sameClass ? b.st.obt - a.st.obt : 0) ||
+      b.st.obt / b.st.mx - a.st.obt / a.st.mx ||
+      b.st.obt - a.st.obt || a.s.name.localeCompare(b.s.name) || a.s.id - b.s.id;
   }
 
   function classRanking(cid) {
     return classStudents(cid)
       .map(s => ({ s, st: studentStats(s.id) }))
       .filter(x => x.st.pct != null)
-      .sort((a, b) => b.st.pct - a.st.pct);
+      .sort((a, b) => compareRank(a,b,true));
   }
 
   function schoolStats() {
-    let obt = 0, mx = 0;
-    for (const m of state.marks) {
-      const ex = state.exams.find(e => e.id === m.exam_id);
-      if (!ex) continue;
-      obt += Number(m.obtained); mx += maxOf(ex, m.subject_id);
-    }
-    const withMarks = state.students.filter(s => studentStats(s.id).pct != null);
-    const passed = withMarks.filter(s => studentStats(s.id).pct >= 50).length;
+    const withMarks = state.students.map(s => studentStats(s.id)).filter(st => st.pct != null);
+    const obt = withMarks.reduce((sum, st) => sum + st.obt, 0);
+    const mx = withMarks.reduce((sum, st) => sum + st.mx, 0);
+    const passed = withMarks.filter(st => st.pct >= 50).length;
     return {
       students: state.students.length,
       classes: state.classes.length,
@@ -187,14 +242,15 @@
   }
 
   function subjectAverages() {
-    const map = new Map();
-    const sm = subjMap(), em = examMap();
-    for (const m of state.marks) {
-      const ex = em.get(m.exam_id), sj = sm.get(m.subject_id);
-      if (!ex || !sj) continue;
-      const e = map.get(sj.name) || { name: sj.name, obt: 0, mx: 0, n: 0 };
-      e.obt += Number(m.obtained); e.mx += maxOf(ex, m.subject_id); e.n++;
-      map.set(sj.name, e);
+    const map = new Map(), sm = subjMap();
+    for (const student of state.students) {
+      const stats = studentStats(student.id);
+      for (const [sid, ps] of Object.entries(stats.perSubj)) {
+        const sj = sm.get(Number(sid)); if (!sj) continue;
+        const e = map.get(sj.name) || { name: sj.name, obt: 0, mx: 0, n: 0 };
+        e.obt += ps.obt; e.mx += ps.mx; e.n++;
+        map.set(sj.name, e);
+      }
     }
     return Array.from(map.values())
       .map(e => ({ name: e.name, pct: e.mx ? Math.round(1000 * e.obt / e.mx) / 10 : 0, n: e.n }))
@@ -216,7 +272,7 @@
     return list
       .map(s => ({ s, st: studentStats(s.id) }))
       .filter(x => x.st.pct != null)
-      .sort((a, b) => b.st.pct - a.st.pct)
+      .sort((a, b) => compareRank(a,b,!!classId))
       .slice(0, n);
   }
 
@@ -251,7 +307,7 @@
   /* ================= HOME ================= */
   function pageHome() {
     const s = schoolStats();
-    const top3 = topStudents(3);
+    const top3 = topStudents(10);
     const subs = subjectAverages();
     const dist = gradeDistribution();
     const distMax = Math.max(...Object.values(dist), 1);
@@ -305,7 +361,7 @@
     </div>
 
     <div class="card">
-      <div class="card-head"><h3>Top Students</h3>
+      <div class="card-head"><h3>Top 10 Students</h3>
         <a href="#/leaderboard">Full leaderboard →</a></div>
       <div class="table-wrap"><table class="table">
         <thead><tr><th class="num" style="width:64px">Rank</th><th>Student</th><th>Class</th>
@@ -317,7 +373,7 @@
             <td class="strong">${esc(x.s.name)}
               <div style="font-size:11.5px;color:var(--muted);font-weight:400">${esc(x.s.roll_no)}</div></td>
             <td>${esc(className(x.s.class_id))}</td>
-            <td class="num">${fmt(x.st.obt)}/${fmt(x.st.mx)}</td>
+            <td class="num">${fmt(x.st.obt)}/${fmt(x.st.mx)}<div class="card-note">${x.st.taken}/${x.st.tests} tests</div></td>
             <td class="num pct ${pctCls(x.st.pct)}">${x.st.pct}%</td>
             <td><span class="badge ${gradeCls(x.st.grade)}">${x.st.grade}</span></td>
           </tr>`).join("")}
@@ -380,9 +436,9 @@
 
     if (q || ui.classFilter !== "") {
       list = list.sort((a, b) => {
-        const pa = studentStats(a.id).pct ?? -1;
-        const pb = studentStats(b.id).pct ?? -1;
-        return pb - pa;
+        const sa = studentStats(a.id), sb = studentStats(b.id);
+        if (sa.pct == null || sb.pct == null) return (sb.pct ?? -1) - (sa.pct ?? -1);
+        return compareRank({s:a,st:sa},{s:b,st:sb},a.class_id === b.class_id && ui.classFilter !== "");
       });
     }
 
@@ -453,8 +509,7 @@
     const s = state.students.find(x => x.id === sid);
     if (!s) { ui.studentId = null; return pageResults(); }
     const st = studentStats(s.id);
-    const exams = state.exams.filter(e => e.class_id == null || e.class_id === s.class_id ||
-      state.marks.some(m => m.student_id === s.id && m.exam_id === e.id));
+    const exams = examsFor(s.class_id);
     const subjects = studentSubjects(s);
 
     const rankList = classRanking(s.class_id);
@@ -465,11 +520,11 @@
       let o = 0, mx = 0;
       const cells = exams.map(ex => {
         const m = state.marks.find(m => m.student_id === s.id && m.exam_id === ex.id && m.subject_id === sj.id);
-        if (!m) return { empty: true };
-        const v = Number(m.obtained);
+        if (!expectedSubjects(ex, s).some(sub => sub.id === sj.id)) return { empty: true };
+        const v = m ? Number(m.obtained) : 0;
         const max = maxOf(ex, sj.id);
         o += v; mx += max;
-        return { v, max, pct: Math.round(1000 * v / max) / 10 };
+        return { v, max, missing: !m, pct: Math.round(1000 * v / max) / 10 };
       });
       const pct = mx ? Math.round(1000 * o / mx) / 10 : null;
       return { name: sj.name, cells, o, mx, pct, grade: gradeOf(pct) };
@@ -509,8 +564,8 @@
             <div class="v">${fmt(st.obt)} / ${fmt(st.mx)}</div></div>
           <div class="stat-pill"><div class="k">Class Position</div>
             <div class="v">${rank ? rank + " / " + rankList.length : "—"}</div></div>
-          <div class="stat-pill"><div class="k">Exams Taken</div>
-            <div class="v">${Object.keys(st.perExam).length}</div></div>
+          <div class="stat-pill"><div class="k">Tests recorded / total</div>
+            <div class="v">${st.taken} / ${st.tests}</div></div>
           <div class="stat-pill"><div class="k">Subjects</div>
             <div class="v">${subjects.length}</div></div>
         </div>
@@ -519,7 +574,7 @@
 
     <div class="card">
       <div class="card-head"><h3>Marks Sheet</h3>
-        <span class="card-note">Obtained / max marks per subject</span></div>
+        <span class="card-note">Obtained / max · missing marks count as zero once results are recorded</span></div>
       <div class="table-wrap">
         <table class="table">
           <thead>
@@ -532,7 +587,7 @@
               <td class="strong">${esc(r.name)}</td>
               ${r.cells.map(c => c.empty
                 ? `<td class="center" style="color:#c2cbd8">—</td>`
-                : `<td class="center"><span class="pct">${fmt(c.v)}</span>
+                : `<td class="center" title="${c.missing ? "No marks recorded; counted as zero" : "Recorded mark"}"><span class="pct">${fmt(c.v)}</span>
                     <span style="color:var(--muted);font-size:12px">/${fmt(c.max)}</span></td>`).join("")}
               <td class="num strong">${fmt(r.o)}/${fmt(r.mx)}</td>
               <td class="num pct ${pctCls(r.pct)}">${r.pct == null ? "—" : r.pct + "%"}</td>
@@ -557,7 +612,7 @@
               if (!pe) return "";
               const pct = pe.mx ? Math.round(1000 * pe.obt / pe.mx) / 10 : null;
               return `<tr>
-                <td class="strong">${esc(ex.name)}</td>
+                <td class="strong">${esc(ex.name)}${pe.n ? "" : ' <span class="badge gray">Not recorded</span>'}</td>
                 <td>${esc(ex.exam_date || "—")}</td>
                 <td class="num">${fmt(pe.obt)}/${fmt(pe.mx)}</td>
                 <td class="num pct ${pctCls(pct)}">${pct}%</td>
@@ -633,8 +688,8 @@
     return `
     <div class="page-head">
       <div><h1>🏆 Leaderboard</h1>
-        <div class="sub">Top 10 students ${ui.lbClass ? "of " + esc(className(ui.lbClass)) : "across the school"} · based on overall percentage</div></div>
-      <span class="badge gold">${state.marks.length} marks counted</span>
+        <div class="sub">Top 10 students ${ui.lbClass ? "of " + esc(className(ui.lbClass)) + " · cumulative marks" : "across the school · cumulative percentage"} · missing results count as zero</div></div>
+      <span class="badge gold">${ui.lbClass ? examsFor(ui.lbClass).filter(ex => publishedSubjects(ex,ui.lbClass).length).length + " tests" : state.exams.length + " tests"}</span>
     </div>
 
     <div class="chip-row">${chips.join("")}</div>
@@ -649,7 +704,7 @@
               <div class="podium-meta">${esc(x.s.roll_no)} · ${esc(className(x.s.class_id))}</div>
               <div class="podium-score">${x.st.pct}%</div>
               <div class="podium-grade"><span class="badge ${gradeCls(x.st.grade)}">${x.st.grade}</span>
-                <span style="font-size:12px;color:var(--muted)"> ${fmt(x.st.obt)}/${fmt(x.st.mx)}</span></div>
+                <span style="font-size:12px;color:var(--muted)"> ${fmt(x.st.obt)}/${fmt(x.st.mx)} · ${x.st.taken}/${x.st.tests} tests</span></div>
               <div class="podium-bar"><i style="width:${Math.min(100, x.st.pct)}%"></i></div>
             </div>
           </div>
@@ -658,10 +713,10 @@
     </div>
 
     <div class="card">
-      <div class="card-head"><h3>Full Top 10</h3><span class="card-note">Overall percentage</span></div>
+      <div class="card-head"><h3>Full Top 10</h3><span class="card-note">All published tests · recorded / total</span></div>
       <div class="table-wrap"><table class="table">
         <thead><tr><th class="num" style="width:64px">Rank</th><th>Student</th><th>Class</th>
-          <th class="num">Scored</th><th class="num">Max</th><th class="num">%</th><th>Grade</th></tr></thead>
+          <th class="num">Scored</th><th class="num">Max</th><th class="num">Tests</th><th class="num">%</th><th>Grade</th></tr></thead>
         <tbody>
           ${top.map((x, i) => `<tr class="clickable" data-act="open-student" data-id="${x.s.id}">
             <td class="num rank-pos ${i < 3 ? "top" : ""}">${i + 1}</td>
@@ -670,6 +725,7 @@
             <td>${esc(className(x.s.class_id))}</td>
             <td class="num">${fmt(x.st.obt)}</td>
             <td class="num">${fmt(x.st.mx)}</td>
+            <td class="num">${x.st.taken}/${x.st.tests}</td>
             <td class="num pct ${pctCls(x.st.pct)}">${x.st.pct}%</td>
             <td><span class="badge ${gradeCls(x.st.grade)}">${x.st.grade}</span></td>
           </tr>`).join("")}
@@ -897,6 +953,10 @@
     const drop = [];
     const moves = [];
     if (changes.class_id !== st.class_id) {
+      if (state.marks.some(m => m.student_id === st.id && examMap().get(m.exam_id)?.class_id != null)) {
+        toast("Cannot move a student with class-specific test history. Keep this enrollment and add a new enrollment in the new class.", "error");
+        return false;
+      }
       const target = classSubjects(changes.class_id);
       const taken = new Set(state.marks.filter(m => m.student_id === st.id).map(m => m.subject_id));
       state.subjects.filter(sj => taken.has(sj.id) && sj.class_id !== changes.class_id).forEach(sj => {
@@ -955,11 +1015,11 @@
           <div class="field"><label>Date (optional)</label>
             <input class="input" name="exam_date" type="date" style="min-width:150px" value="${ed ? esc(ed.exam_date) : ""}"></div>
           ${state.examClassReady ? `<div class="field"><label>For</label>
-            <select class="input" name="class_id">
-              <option value="">All classes</option>
+            <select class="input" name="class_id" ${ed && ed.class_id == null ? "" : "required"}>
+              <option value="" ${!ed || ed.class_id == null ? "selected" : ""} ${ed && ed.class_id == null ? "" : "disabled"}>${ed && ed.class_id == null ? "Legacy shared exam" : "Choose a class"}</option>
               ${state.classes.map(c => `<option value="${c.id}" ${ed && ed.class_id === c.id ? "selected" : ""}>${esc(c.name)} only</option>`).join("")}
             </select></div>` : ""}
-          <button class="btn" type="submit">${ed ? "Save Changes" : "Add Exam"}</button>
+          <button class="btn" type="submit" ${!state.examClassReady || !state.classes.length ? "disabled" : ""}>${ed ? "Save Changes" : "Add Exam"}</button>
           ${ed ? `<button class="btn btn-ghost" type="button" data-act="cancel-edit">Cancel</button>` : ""}
         </form>
         ${state.examClassReady ? "" : `<div class="card-note" style="margin-top:12px">To make an exam for one class only,
@@ -982,7 +1042,7 @@
             const avg = mx ? Math.round(1000 * o / mx) / 10 : null;
             return `<tr>
               <td class="strong">${esc(ex.name)}</td>
-              <td>${ex.class_id == null ? `<span class="badge gray">All classes</span>`
+              <td>${ex.class_id == null ? `<span class="badge gray">Legacy shared</span>`
                 : `<span class="badge blue">${esc(className(ex.class_id))}</span>`}</td>
               <td>${esc(ex.exam_date || "—")}</td>
               <td class="num">${fmt(ex.max_marks)}${differs ? `<div style="font-size:11.5px;color:var(--muted)">some differ</div>` : ""}</td>
@@ -1021,8 +1081,9 @@
       if (m.exam_id === exam.id) existing.set(m.student_id + "|" + m.subject_id, m.obtained);
     });
 
+    const quick = slots.length ? quickResultHTML(exam,cid) : "";
     if (!studs.length || !slots.length) {
-      return marksSelectsHTML(exam, cid) +
+      return marksSelectsHTML(exam, cid) + quick +
         `<div class="card"><div class="empty">${!studs.length
           ? "No students in this class — add them first."
           : "No subjects in this class — add them first."}</div></div>`;
@@ -1091,12 +1152,24 @@
           </table>
         </div>
         <div class="save-bar">
-          <span class="note">Total counts only the subjects you have entered.${state.subjectMaxReady ? "" :
+          <span class="note">Published subject tests count for every eligible student; blank marks count as zero in results.${state.subjectMaxReady ? "" :
             " To set different max marks per subject, first run the script in SETUP.md, section 5, in Supabase."}</span>
           <button class="btn gold" type="submit">Save All Marks</button>
         </div>
       </form>
-    </div>`;
+    </div>` + quick;
+  }
+
+  function quickResultHTML(exam,cid) {
+    return `<div class="card"><div class="card-head"><h3>Add a single result / new student</h3><span class="card-note">Save grid edits first. Matching is within this class only.</span></div>
+      <div class="card-body"><form id="quickResultForm" class="toolbar">
+        <input type="hidden" name="exam_id" value="${exam.id}"><input type="hidden" name="class_id" value="${cid}">
+        <div class="field"><label>Student name</label><input class="input" name="name" required placeholder="Existing or new student"></div>
+        <div class="field"><label>Roll number (if known)</label><input class="input" name="roll_no" placeholder="Optional"></div>
+        <div class="field"><label>Subject</label><select class="input" name="subject_id">${classSubjects(cid).map(sj => `<option value="${sj.id}">${esc(sj.name)} (out of ${fmt(maxOf(exam,sj.id))})</option>`).join("")}</select></div>
+        <div class="field"><label>Obtained marks</label><input class="input" name="obtained" type="number" min="0" step="0.5" required></div>
+        <button class="btn gold" type="submit">Save result</button>
+      </form></div></div>`;
   }
 
   function marksSelectsHTML(exam, cid) {
@@ -1181,7 +1254,8 @@
   async function saveMarks(form) {
     const examId = Number(form.elements.exam_id.value);
     const cid = Number(form.elements.class_id.value);
-    const exam = state.exams.find(e => e.id === examId);
+    const exam = examsFor(cid).find(e => e.id === examId);
+    if (!exam) { toast("This test does not belong to this class.", "error"); return; }
     const rows = [];
     const errors = [];
 
@@ -1270,7 +1344,9 @@
           <div class="field"><label>Class</label>
             <select class="input" id="impClass">${classOpts || `<option value="">Add a class first</option>`}</select></div>
           ${mode === "marks" ? `<div class="field"><label>Exam</label>
-            <select class="input" id="impExam">${examOptions(examsFor(ui.impClass), ui.impExam)}</select></div>` : ""}
+            <select class="input" id="impExam">${examOptions(examsFor(ui.impClass), ui.impExam)}</select></div>
+            <div class="field"><label>Subject for generic Marks column</label>
+              <select id="impSubject" class="input"><option value="">Match subject headers automatically</option>${classSubjects(ui.impClass).map(sj => `<option value="${sj.id}" ${ui.impSubject === sj.id ? "selected" : ""}>${esc(sj.name)}</option>`).join("")}</select></div>` : ""}
         </div>
 
         <div class="drop-zone" id="dropZone">
@@ -1280,7 +1356,7 @@
               browse…<input type="file" id="fileInput" accept=".xlsx,.xls,.csv" hidden></label></div>
           <div class="dz-note">
             ${mode === "marks"
-              ? "Columns: <strong>Roll No, Name, then one column per subject</strong> of the selected class. One row per student."
+              ? "Columns: <strong>Roll No (optional), Name, subject column(s)</strong> or a generic Marks / Obtained Marks column with the subject chosen above. Unique names can match enrolled students; new students are added."
               : "Columns: <strong>Roll No, Name</strong>. One row per student. Existing rolls are updated."}
             &nbsp;·&nbsp; .xlsx, .xls or .csv
           </div>
@@ -1306,7 +1382,7 @@
         <span class="card-note">${esc(p.fileName)}</span></div>
       <div class="card-body">
         ${p.notes.length ? `<div class="preview-note">${p.notes.map(esc).join("<br>")}</div>` : ""}
-        ${p.errors.length ? `<div class="preview-note err">${p.errors.slice(0, 6).map(esc).join("<br>")}${p.errors.length > 6 ? `<br>…and ${p.errors.length - 6} more` : ""}</div>` : ""}
+        ${p.errors.length ? `<div class="preview-note err">Correct these issues in the file and upload it again before importing.<br>${p.errors.slice(0, 6).map(esc).join("<br>")}${p.errors.length > 6 ? `<br>…and ${p.errors.length - 6} more` : ""}</div>` : ""}
       </div>
       <div class="table-wrap"><table class="table">
         <thead><tr><th>Roll No</th><th>Name</th>
@@ -1335,8 +1411,8 @@
         <div style="display:flex;gap:9px">
           <button class="btn btn-ghost" data-act="cancel-import">Cancel</button>
           <button class="btn gold" data-act="confirm-import"
-            ${(!p.rows.length || (!p.validCells && !p.newStudents)) ? "disabled" : ""}>
-            Import ${p.kind === "marks" ? p.validCells + " marks" : p.rows.length + " students"}</button>
+            ${(!p.rows.length || p.errors.length || (p.importKind === "marks" && !p.validCells && !p.newStudents)) ? "disabled" : ""}>
+            Import ${p.importKind === "marks" ? p.validCells + " marks" : p.rows.length + " students"}</button>
         </div>
       </div>
     </div>`;
@@ -1418,6 +1494,32 @@
   const ROLL_HEADERS = ["roll no", "roll number", "roll", "rollno", "student roll", "roll #"];
   const NAME_HEADERS = ["name", "student name", "student", "full name"];
 
+  function nameKey(v) { return String(v ?? "").trim().toLowerCase().replace(/\s+/g, " "); }
+  function resolveStudent(cid, roll, name, reserved = new Set()) {
+    const students = classStudents(cid);
+    const rkey = nameKey(roll), nkey = nameKey(name);
+    const byRoll = rkey ? students.filter(st => nameKey(st.roll_no) === rkey) : [];
+    const byName = nkey ? students.filter(st => nameKey(st.name) === nkey) : [];
+    if (byRoll.length > 1) throw new Error("ambiguous roll number");
+    if (byRoll.length) {
+      if (nkey && nameKey(byRoll[0].name) !== nkey) throw new Error("roll number belongs to a different name; correct the sheet or student roster");
+      return { student: byRoll[0], roll: byRoll[0].roll_no, name: byRoll[0].name };
+    }
+    if (byName.length > 1) throw new Error("multiple students have this name; provide the correct existing roll number");
+    if (byName.length === 1) {
+      if (rkey && nameKey(byName[0].roll_no) !== rkey) throw new Error("name already enrolled with another roll; use the existing roll or leave it blank");
+      return { student: byName[0], roll: byName[0].roll_no, name: byName[0].name };
+    }
+    if (!nkey) throw new Error("new student requires a name");
+    if (!roll) {
+      let seq = 1;
+      const used = new Set([...students.map(st => nameKey(st.roll_no)), ...reserved]);
+      while (used.has(nameKey("AUTO-" + seq))) seq++;
+      roll = "AUTO-" + seq;
+    }
+    return { student: null, roll, name };
+  }
+
   function buildImportPreview(file, rows) {
     const kind = ui.importMode;
     const cid = Number($("#impClass").value);
@@ -1426,7 +1528,7 @@
 
     const subjects = classSubjects(cid);
     const exam = kind === "marks"
-      ? state.exams.find(e => e.id === Number(($("#impExam") || {}).value))
+      ? examsFor(cid).find(e => e.id === Number(($("#impExam") || {}).value))
       : null;
     if (kind === "marks" && !exam) return { kind: "error", message: "Select an exam first." };
 
@@ -1445,15 +1547,19 @@
 
     // map subject columns
     const subjectIds = [], subjectNames = [], colToSubj = [];
-    const unknownCols = [];
+    const unknownCols = [], duplicateCols = [];
     header.forEach((h, i) => {
       if (i === rollIdx || i === nameIdx || !h) return;
-      const match = subjects.find(sj => norm(sj.name) === h);
+      const generic = /^(?:marks|obtained marks|marks obtained|obtained|score|mcqs? marks|marks scored|total marks obtained)(?:\s*\(?\s*(?:out of |\/)?\d+(?:[. ]\d+)?\)?)?$/.test(h);
+      const match = subjects.find(sj => norm(sj.name) === h) ||
+        (generic && subjects.find(sj => sj.id === Number(($("#impSubject") || {}).value)));
       if (match) {
+        if (subjectIds.includes(match.id)) { duplicateCols.push(match.name); return; }
         subjectIds.push(match.id); subjectNames.push(match.name); colToSubj[i] = match.id;
       } else if (kind === "marks") unknownCols.push(rows[0][i]);
     });
 
+    if (kind === "marks" && duplicateCols.length) return {kind:"error",message:"More than one column matches: " + duplicateCols.join(", ") + ". Keep only one marks column per subject."};
     if (kind === "marks" && !subjectIds.length) {
       return {
         kind: "error",
@@ -1472,32 +1578,39 @@
       notes.push("Subjects not in file (existing marks kept): " + missing.join(", "));
     }
 
-    const existingByRoll = new Map(
-      classStudents(cid).map(s => [String(s.roll_no).trim().toLowerCase(), s]));
-
+    const reserved = new Set(rows.slice(1).map(r => nameKey(r[rollIdx])).filter(Boolean));
+    const usedRolls = new Set(), usedNames = new Set();
     const pair = electivePair(cid);
     const out = [];
     const errors = [];
     let newStudents = 0, validCells = 0, skipped = 0;
 
     rows.slice(1).forEach((r, ri) => {
-      const roll = String(r[rollIdx] ?? "").trim();
-      const name = nameIdx >= 0 ? String(r[nameIdx] ?? "").trim() : "";
+      let roll = String(r[rollIdx] ?? "").trim();
+      let name = nameIdx >= 0 ? String(r[nameIdx] ?? "").trim() : "";
       if (!roll && !name) return;
 
-      let st = roll ? existingByRoll.get(roll.toLowerCase()) : null;
+      let st, issue = "";
+      try {
+        const rosterStudent = kind === "roster" && roll && classStudents(cid).find(st => nameKey(st.roll_no) === nameKey(roll));
+        const match = rosterStudent && name ? {student:rosterStudent,roll:rosterStudent.roll_no,name} : resolveStudent(cid,roll,name,reserved);
+        st = match.student; roll = match.roll; name = match.name;
+        if (usedRolls.has(nameKey(roll)) || (!st && usedNames.has(nameKey(name)))) throw new Error("duplicate student row");
+        usedRolls.add(nameKey(roll)); usedNames.add(nameKey(name)); reserved.add(nameKey(roll));
+      } catch (e) {
+        errors.push(`Row ${ri + 2}: ${e.message}`); skipped++; return;
+      }
       const isNew = !st;
       if (isNew) newStudents++;
-      let issue = "";
-      if (!roll && kind === "marks") { issue = "no roll no"; skipped++; }
 
       const cells = {};
       if (kind === "marks" && !issue) {
         colToSubj.forEach((subjId, ci) => {
           const raw = r[ci];
           if (raw === undefined || raw === null || String(raw).trim() === "") return;
-          const v = Number(String(raw).trim().replace(/[^\d.\-]/g, ""));
-          if (isNaN(v)) { errors.push(`Row ${ri + 2}: “${raw}” is not a number`); skipped++; return; }
+          const rawText = String(raw).trim();
+          const v = /^(absent|a|ab)$/i.test(rawText) ? 0 : (/^\d+(?:\.\d+)?$/.test(rawText) ? Number(rawText) : NaN);
+          if (!Number.isFinite(v)) { errors.push(`Row ${ri + 2}: “${raw}” is not a number`); skipped++; return; }
           const max = maxOf(exam, subjId);
           if (v < 0 || v > max) {
             errors.push(`Row ${ri + 2}: ${v} out of range 0–${max}`); skipped++; return;
@@ -1523,7 +1636,7 @@
       out.push({ roll: roll || "—", name, isNew, issue, cells });
     });
 
-    if (!out.length) return { kind: "error", message: "No student rows found in the file." };
+    if (!out.length) return { kind: "error", message: errors.length ? errors.join("; ") : "No student rows found in the file." };
 
     return {
       kind: "preview", importKind: kind, fileName: file.name,
@@ -1535,12 +1648,12 @@
 
   async function confirmImport() {
     const p = ui.preview;
-    if (!p || p.kind !== "preview") return;
+    if (!p || p.kind !== "preview" || p.errors.length) return;
+    if (p.importKind === "marks" && !examsFor(p.classId).some(ex => ex.id === p.examId)) {
+      toast("This test does not belong to the selected class.", "error"); return;
+    }
     try {
       // 1) create / update students
-      const newRows = p.rows
-        .filter(r => r.roll !== "—" && (p.importKind === "roster" || r.isNew))
-        .map(r => ({ class_id: p.classId, roll_no: r.roll, name: r.name || r.roll }));
       // for marks import, only rows flagged new get created (they need a name)
       const toUpsert = p.importKind === "roster"
         ? p.rows.filter(r => r.roll !== "—").map(r => ({ class_id: p.classId, roll_no: r.roll, name: r.name || r.roll }))
@@ -1548,17 +1661,18 @@
             .map(r => ({ class_id: p.classId, roll_no: r.roll, name: r.name }));
 
       if (toUpsert.length) {
-        await DB.upsert("students", toUpsert, "class_id,roll_no");
+        if (p.importKind === "roster") await DB.upsert("students", toUpsert, "class_id,roll_no");
+        else await DB.insert("students", toUpsert);
         await loadAll();
       }
 
       // 2) import marks
       let markCount = 0;
       if (p.importKind === "marks") {
-        const byRoll = new Map(classStudents(p.classId).map(s => [String(s.roll_no).toLowerCase(), s]));
+        const byRoll = new Map(classStudents(p.classId).map(s => [nameKey(s.roll_no), s]));
         const markRows = [];
         p.rows.forEach(r => {
-          const st = byRoll.get(r.roll.toLowerCase());
+          const st = byRoll.get(nameKey(r.roll));
           if (!st) return;
           Object.entries(r.cells).forEach(([subjId, v]) => {
             markRows.push({
@@ -1598,7 +1712,7 @@
       return;
     }
 
-    const exam = state.exams.find(e => e.id === Number(($("#impExam") || {}).value));
+    const exam = examsFor(cid).find(e => e.id === Number(($("#impExam") || {}).value));
     if (!exam) { toast("Select an exam first", "error"); return; }
     const subjects = classSubjects(cid);
     const existing = new Map();
@@ -1781,7 +1895,14 @@
         if (!name || !(max > 0)) return;
         const editId = Number(form.elements.edit_id.value);
         const row = { name, max_marks: max, exam_date: dt };
-        if (form.elements.class_id) row.class_id = Number(form.elements.class_id.value) || null;
+        if (!state.examClassReady || !form.elements.class_id) {
+          toast("Run the class-test SQL migration in SETUP.md first.", "error"); return;
+        }
+        row.class_id = Number(form.elements.class_id.value) || null;
+        if (!row.class_id && (!editId || examMap().get(editId).class_id != null)) {
+          toast("Choose the class for this test.", "error"); return;
+        }
+        if (row.class_id && !state.classes.some(c => c.id === row.class_id)) return;
         if (editId) {
           // Limiting an exam to one class must not hide marks other classes already have in it
           if (row.class_id && row.class_id !== examMap().get(editId).class_id) {
@@ -1807,6 +1928,23 @@
           await DB.insert("exams", row);
           toast(`Exam “${name}” added`, "success");
         }
+      } else if (form.id === "quickResultForm") {
+        const cid = Number(form.elements.class_id.value);
+        const exam = examsFor(cid).find(ex => ex.id === Number(form.elements.exam_id.value));
+        const sj = classSubjects(cid).find(s => s.id === Number(form.elements.subject_id.value));
+        if (!exam || !sj) throw new Error("Test or subject is not in this class.");
+        const v = Number(form.elements.obtained.value);
+        if (form.elements.obtained.value.trim() === "" || !Number.isFinite(v) || v < 0 || v > maxOf(exam,sj.id)) throw new Error("Marks must be between 0 and " + maxOf(exam,sj.id));
+        const resolved = resolveStudent(cid,form.elements.roll_no.value.trim(),form.elements.name.value.trim());
+        let st = resolved.student;
+        const pair = electivePair(cid);
+        if (st && pair && pair.includes(sj) && state.marks.some(m => m.exam_id === exam.id && m.student_id === st.id && pair.some(other => other.id !== sj.id && other.id === m.subject_id))) throw new Error("The student already has the other elective in this test.");
+        if (!st) {
+          const created = await DB.insert("students",{class_id:cid,roll_no:resolved.roll,name:resolved.name});
+          st = created[0];
+        }
+        await DB.upsert("marks",{student_id:st.id,exam_id:exam.id,subject_id:sj.id,obtained:v},"student_id,exam_id,subject_id");
+        toast("Result saved for " + st.name,"success");
       } else if (form.id === "marksForm") {
         await saveMarks(form);
         return;
@@ -1836,10 +1974,13 @@
     }
     if (ev.target.id === "impClass") {
       ui.impClass = Number(ev.target.value);
-      const examSel = $("#impExam");
-      if (examSel) examSel.innerHTML = examOptions(examsFor(ui.impClass), ui.impExam);
+      ui.impExam = ""; ui.impSubject = ""; ui.preview = null;
+      route(); return;
     }
-    if (ev.target.id === "impExam") ui.impExam = Number(ev.target.value);
+    if (ev.target.id === "impExam" || ev.target.id === "impSubject") {
+      ui[ev.target.id] = Number(ev.target.value);
+      ui.preview = null; route(); return;
+    }
     if (ev.target.id === "fileInput" && ev.target.files.length) {
       await handleFile(ev.target.files[0]);
       ev.target.value = "";

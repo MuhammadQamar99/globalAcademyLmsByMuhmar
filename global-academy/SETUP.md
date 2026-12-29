@@ -189,16 +189,42 @@ script is run, every subject uses the exam's max marks.
 
 ## 6. Exams for one class only
 
-Lets an exam such as "Chapter 1 Test" belong to Class 10 only. Run this once in the Supabase
-SQL Editor. Existing exams stay "All classes" until you edit them.
+Run `migrations/class-tests.sql` in the existing Supabase SQL Editor before
+deploying the new app. It adds the class field if needed, protects new tests
+from cross-class marks, and leaves historical data unchanged. Refresh the site.
 
-```sql
-alter table exams add column if not exists class_id bigint references classes(id) on delete cascade;
-notify pgrst, 'reload schema';
-```
+**Add tests:** Admin → Exams → choose the class, name, date, and maximum
+marks per subject. Add as many separately named tests as needed (e.g.
+"CS Chapter 6 – Test 1", out of 30; "CS Chapter 6 – MCQs", out of 15).
+A new test belongs to one class; old shared exams appear only in classes
+with recorded marks. You can assign a legacy exam to a class if none of
+its saved marks belong to another class. An empty legacy exam must be
+assigned before new marks can be entered.
 
-Then refresh the site. The Exams tab shows a **For** choice: all classes, or one class. Deleting
-a class also deletes the exams that belong only to it.
+**Results:** Admin → Marks Entry → select class and test. Fill the subject
+column(s) actually tested; leave unrelated subjects empty. For a single
+result, use "Add a single result / new student". If a name/roll is already
+enrolled in that class, it updates the same student's marks for this test;
+otherwise a new student is enrolled. Existing tests are not overwritten.
+Blank roll numbers can match exact unique student names or generate a new
+AUTO roll; conflicting or ambiguous identities require correction.
+
+**Excel:** select class and test in Import, then upload the sheet. Columns may
+be the exact subject name or a generic Marks / Obtained Marks column with
+the subject selected above. Preview carefully, correct duplicate or conflicting
+identities, then confirm. Re-importing the same student/test/subject updates
+that mark rather than adding it twice. "Absent" or "AB" records zero.
+
+**Cumulative leaderboard:** once at least one mark exists for a class and
+subject in a test, its maximum counts toward the cumulative total for all
+eligible students. A missing mark then scores zero (shown as not recorded),
+while an unrelated subject is not included. A test with no results recorded
+does not affect rankings. Class rankings use accumulated earned marks;
+school rankings use cumulative percentage to fairly compare classes with
+different total possible marks. Both display recorded/total tests.
+A student's previously recorded marks remain on the same enrollment.
+If a student moves class, keep their old enrollment and create the new
+class enrollment rather than moving class-specific grades.
 
 ## 7. Deploy to Netlify
 
