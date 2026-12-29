@@ -113,6 +113,7 @@ function excelFile(rows){const wb=XLSX.utils.book_new();XLSX.utils.book_append_s
  assert.ok(opened);
  let body=opened.document.body.textContent;
  assert.match(body,/0 \/ 15/);assert.match(body,/0%/);assert.match(body,/0 \/ 1/);assert.match(body,/Not recorded · zero counted/);
+ assert.ok(opened.document.querySelector('a[href^="https://wa.me/"]'),"Staff report should have WhatsApp action");
  assert.doesNotMatch(body,/Class 9 Test 1|Class 10 Test/);
  assert.match(opened.document.querySelector(".scope").textContent,/Class 9 Test 2/);
  await select("#detailTest","");
@@ -201,6 +202,12 @@ function excelFile(rows){const wb=XLSX.utils.book_new();XLSX.utils.book_append_s
  await click('[data-act=tab][data-v=keys]');await saveKey("draft");
  await goto("#/answers");assert.match(text("#view"),/not published an answer key/);
  assert.equal(db().marks.filter(m=>m.exam_id===test.id).length,3);
+ // Public students may view and print both report scopes, without a WhatsApp link.
+ await goto("#/admin");await click('[data-act=signout]');
+ await goto("#/leaderboard");await click('[data-act=lb][data-v="1"]');await click('tr[data-act=open-student][data-id="2"]');
+ await click('[data-act=result-pdf]');assert.ok(opened.document.querySelector('button'));assert.equal(opened.document.querySelector('a[href^="https://wa.me/"]'),null);
+ await click('[data-act=weekly-report]');assert.ok(opened.document.querySelector('button'));assert.equal(opened.document.querySelector('a[href^="https://wa.me/"]'),null);
+ console.log("PASS: public result and weekly reports can print but cannot launch WhatsApp; staff can prepare messages.");
  assert.equal(err,undefined);
  console.log("PASS: actual XLSX question rows, attached PDF, private draft, publish/download, class isolation, unpublish.");
 

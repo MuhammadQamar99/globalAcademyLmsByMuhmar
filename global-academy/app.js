@@ -968,7 +968,7 @@
       }
       </style></head><body><main class="wrap">
       <div class="actions"><button type="button" onclick="window.print()">Print / Save as PDF</button>
-      <a class="action" target="_blank" rel="noopener noreferrer" href="https://wa.me/?text=${encodeURIComponent(shareText)}">Prepare WhatsApp message</a></div>
+      ${Auth.isSignedIn() && state.answerKeyEditor ? `<a class="action" target="_blank" rel="noopener noreferrer" href="https://wa.me/?text=${encodeURIComponent(shareText)}">Prepare WhatsApp message</a>` : ""}</div>
       <div class="header"><img class="logo" src="${logo}" alt="Global Academy logo">
       <div><div class="academy">Global Academy</div><div class="tag">Results portal · Sponsored by Muhmar Academy</div></div></div>
       <div class="tag">${esc(title)} · Generated ${esc(day)}</div>

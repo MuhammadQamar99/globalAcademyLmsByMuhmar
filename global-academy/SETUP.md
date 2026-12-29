@@ -277,7 +277,7 @@ in Supabase. Ordinary signup does not provide answer-key editor privileges.
    The report uses that exact scope, including totals, percentage, rank,
    grade and recorded/missing results. Weekly Parent Report remains
    separate and includes the last seven calendar days of published results.
-   The WhatsApp link prepares a message; it never sends automatically.
+   Only signed-in authorized staff (registered in the staff editor list) see the WhatsApp link. Public viewers can preview and save the report only. The staff link prepares a message; it never sends automatically.
 
 ## 7. Deploy to Netlify
 
