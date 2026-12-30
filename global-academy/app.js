@@ -37,7 +37,7 @@
     analyticsClass: "", analyticsExam: "",
     answerClass: "", answerExam: "", keyClass: "", keyExam: "", keyDraft: null,
     adminTab: "org", entryExam: "", entryClass: "",
-    editStudent: null, editExam: null, studentGroupFilter:"",
+    editStudent: null, editExam: null, studentGroupFilter:"", studentClassFilter:"", studentSearch:"",
     importMode: "marks", impClass: "", impExam: "", impSubject: "", preview: null
   };
 
@@ -1481,13 +1481,61 @@
     </div>`;
   }
 
-  /* ---- admin: students ---- */
+  /* ---- admin: class-wise student register ---- */
+  const registerClasses=()=>state.classes.slice().sort((a,b)=>String(a.name).localeCompare(String(b.name),undefined,{numeric:true,sensitivity:"base"}));
+  const searchText=v=>String(v??"").normalize("NFKD").replace(/[\u0300-\u036f]/g,"").toLowerCase().trim();
+  const compactText=v=>searchText(v).replace(/[^\p{L}\p{N}]/gu,"");
+  function registerMatches(student) {
+    if(ui.studentGroupFilter&&(ui.studentGroupFilter==="unset"?!!enrollmentGroup(student):enrollmentGroup(student)!==ui.studentGroupFilter))return false;
+    const query=searchText(ui.studentSearch);
+    if(!query)return true;
+    const fields=[student.name,student.roll_no,className(student.class_id),groupLabel(enrollmentGroup(student))].map(searchText);
+    if(query.split(/\s+/).every(term=>fields.some(field=>field.includes(term))))return true;
+    const compact=compactText(query);
+    return !!compact&&(compactText(student.roll_no).includes(compact)||compactText(student.name).includes(compact));
+  }
+  function studentRegisterHTML() {
+    if(!state.answerKeyEditor)return "";
+    const classes=registerClasses().filter(c=>!ui.studentClassFilter||String(c.id)===String(ui.studentClassFilter));
+    const filtersActive=!!(ui.studentSearch.trim()||ui.studentGroupFilter);
+    const groups=classes.map(c=>{
+      const enrolled=classStudents(c.id).slice().sort((a,b)=>String(a.roll_no).localeCompare(String(b.roll_no),undefined,{numeric:true,sensitivity:"base"})||a.name.localeCompare(b.name));
+      return {c,enrolled,rows:enrolled.filter(registerMatches)};
+    });
+    const matched=groups.reduce((n,g)=>n+g.rows.length,0);
+    const total=groups.reduce((n,g)=>n+g.enrolled.length,0);
+    const countLabel=`${matched} of ${total} student${total===1?"":"s"}`;
+    const visible=groups.filter(g=>!filtersActive||g.rows.length||ui.studentClassFilter);
+    if(!groups.length)return '<div class="card"><div class="empty">Add a class to start the student register.</div></div>';
+    return `<div class="student-register-summary" role="status" aria-live="polite"><strong>${esc(countLabel)}</strong><span class="card-note">${ui.studentClassFilter?esc(className(Number(ui.studentClassFilter))):"All classes"}${ui.studentGroupFilter?" · "+esc(groupLabel(ui.studentGroupFilter)):""}</span></div>
+      ${visible.length?visible.map(({c,enrolled,rows})=>{
+        const bio=enrolled.filter(s=>enrollmentGroup(s)==="biology").length;
+        const computer=enrolled.filter(s=>enrollmentGroup(s)==="computer").length;
+        const unset=enrolled.length-bio-computer;
+        return `<section class="card student-class-register" data-register-class="${c.id}">
+          <div class="card-head student-class-head"><div><h3>${esc(c.name)}</h3><span class="card-note">${rows.length} of ${enrolled.length} enrolled</span></div>
+            <div class="student-register-badges"><span class="badge green">Biology ${bio}</span><span class="badge blue">Computer ${computer}</span>${unset?`<span class="badge gold">Unassigned ${unset}</span>`:""}</div></div>
+          <div class="table-wrap"><table class="table student-register-table">
+          <thead><tr><th>Roll No</th><th>Name</th><th>Elective group</th><th class="num">Overall</th><th>Grade</th><th>Actions</th></tr></thead>
+          <tbody>${rows.map(s=>{
+            const group=enrollmentGroup(s),st=studentStats(s.id);
+            return `<tr data-register-student="${s.id}"><td class="strong">${esc(s.roll_no)}</td><td>${esc(s.name)}</td>
+              <td><span class="badge ${group==="biology"?"green":group==="computer"?"blue":"gold"}">${esc(groupLabel(group))}</span></td>
+              <td class="num">${st.pct!=null?`<span class="pct ${pctCls(st.pct)}">${st.pct}%</span>`:"—"}</td>
+              <td>${st.grade?`<span class="badge ${gradeCls(st.grade)}">${st.grade}</span>`:"—"}</td>
+              <td class="student-register-actions"><button class="btn-link" data-act="open-student" data-id="${s.id}">View</button><button class="btn-link" data-act="edit-student" data-id="${s.id}">Edit</button><button class="btn-link danger" data-act="del-student" data-id="${s.id}">Delete</button></td></tr>`;
+          }).join("")||`<tr><td colspan="6" class="empty">${enrolled.length?"No students match these filters.":"No students enrolled in this class yet."}</td></tr>`}</tbody></table></div></section>`;
+      }).join(""):'<div class="card"><div class="empty">No students match these filters. Try clearing the search or changing the class or group.</div></div>'}`;
+  }
+  function updateStudentRegister() {
+    if(!state.answerKeyEditor)return;
+    const region=$("#studentRegisterResults");
+    if(region)region.innerHTML=studentRegisterHTML();
+    const clear=$("#studentRegisterClear");
+    if(clear)clear.disabled=!ui.studentSearch&&!ui.studentClassFilter&&!ui.studentGroupFilter;
+  }
   function adminStudents() {
-    const rows = state.students
-      .filter(s=>!ui.studentGroupFilter||(ui.studentGroupFilter==="unset"?!enrollmentGroup(s):enrollmentGroup(s)===ui.studentGroupFilter))
-      .slice()
-      .sort((a, b) => String(a.roll_no).localeCompare(String(b.roll_no)))
-      .slice(0, 200);
+    if(!registerClasses().some(c=>String(c.id)===String(ui.studentClassFilter)))ui.studentClassFilter="";
     const ed = state.students.find(s => s.id === ui.editStudent);
 
     return `
@@ -1499,7 +1547,7 @@
           <input type="hidden" name="edit_id" value="${ed ? ed.id : ""}">
           <div class="field"><label>Class</label>
             <select class="input" name="class_id" required>
-              ${state.classes.map(c => `<option value="${c.id}" ${ed && ed.class_id === c.id ? "selected" : ""}>${esc(c.name)}</option>`).join("") ||
+              ${registerClasses().map(c => `<option value="${c.id}" ${(ed?ed.class_id===c.id:String(c.id)===String(ui.studentClassFilter))?"selected":""}>${esc(c.name)}</option>`).join("") ||
                 `<option value="" disabled selected>Add a class first</option>`}
             </select></div>
           <div class="field"><label>Roll no</label>
@@ -1513,33 +1561,16 @@
       </div>
     </div>
 
-    <div class="card">
-      <div class="card-head"><h3>All Students</h3>
-        <span class="card-note">${state.students.length} enrolled · ${state.students.filter(s=>!enrollmentGroup(s)).length} unassigned</span></div>
-      <div class="card-body"><div class="field"><label for="studentGroupFilter">Filter by elective group</label><select class="input" id="studentGroupFilter" data-change="student-group"><option value="">All groups</option><option value="biology" ${ui.studentGroupFilter==="biology"?"selected":""}>Biology</option><option value="computer" ${ui.studentGroupFilter==="computer"?"selected":""}>Computer Science</option><option value="unset" ${ui.studentGroupFilter==="unset"?"selected":""}>Unassigned</option></select></div></div>
-      <div class="table-wrap"><table class="table">
-        <thead><tr><th>Roll No</th><th>Name</th><th>Class</th><th>Group</th>
-          <th class="num">Overall</th><th>Grade</th><th></th></tr></thead>
-        <tbody>
-          ${rows.map(s => {
-            const st = studentStats(s.id);
-            return `<tr>
-              <td class="strong">${esc(s.roll_no)}</td>
-              <td>${esc(s.name)}</td>
-              <td><span class="badge blue">${esc(className(s.class_id))}</span></td>
-              <td><span class="badge ${enrollmentGroup(s)?"green":"gold"}">${esc(groupLabel(enrollmentGroup(s)))}</span></td>
-              <td class="num">${st.pct != null ? `<span class="pct ${pctCls(st.pct)}">${st.pct}%</span>` : "—"}</td>
-              <td>${st.grade ? `<span class="badge ${gradeCls(st.grade)}">${st.grade}</span>` : "—"}</td>
-              <td style="text-align:right">
-                <button class="btn-link" data-act="open-student" data-id="${s.id}">View</button>
-                <button class="btn-link" data-act="edit-student" data-id="${s.id}">Edit</button>
-                <button class="btn-link danger" data-act="del-student" data-id="${s.id}"
-                  onclick="return confirm('Delete ${esc(s.name)} and all their marks?')">Delete</button>
-              </td></tr>`;
-          }).join("") || `<tr><td colspan="7" class="empty">No students match this filter.</td></tr>`}
-        </tbody></table></div>
-      ${state.students.length > 200 ? `<div class="save-bar"><span class="note">Showing first 200 students. Use search on the Results page for the rest.</span></div>` : ""}
-    </div>`;
+    <div class="card student-register-controls">
+      <div class="card-head"><h3>Student Register</h3><span class="card-note">${state.students.length} enrolled · ${state.students.filter(s=>!enrollmentGroup(s)).length} unassigned</span></div>
+      <div class="card-body"><div class="student-register-filters">
+        <div class="field student-search-field"><label for="adminStudentSearch">Search students</label><input class="input" id="adminStudentSearch" type="search" placeholder="Search by name or roll number…" value="${esc(ui.studentSearch)}" autocomplete="off"></div>
+        <div class="field"><label for="studentClassFilter">Class</label><select class="input" id="studentClassFilter" data-change="student-class"><option value="">All classes (separate rosters)</option>${registerClasses().map(c=>`<option value="${c.id}" ${String(ui.studentClassFilter)===String(c.id)?"selected":""}>${esc(c.name)} (${classStudents(c.id).length})</option>`).join("")}</select></div>
+        <div class="field"><label for="studentGroupFilter">Filter by elective group</label><select class="input" id="studentGroupFilter" data-change="student-group"><option value="">All groups</option><option value="biology" ${ui.studentGroupFilter==="biology"?"selected":""}>Biology</option><option value="computer" ${ui.studentGroupFilter==="computer"?"selected":""}>Computer Science</option><option value="unset" ${ui.studentGroupFilter==="unset"?"selected":""}>Unassigned</option></select></div>
+        <button id="studentRegisterClear" class="btn btn-ghost" type="button" data-act="student-register-clear" ${!ui.studentSearch&&!ui.studentClassFilter&&!ui.studentGroupFilter?"disabled":""}>Clear filters</button>
+      </div><p class="card-note">Student groups are displayed in each class. Use Edit to update a student's enrollment or elective.</p></div>
+    </div>
+    <div id="studentRegisterResults">${studentRegisterHTML()}</div>`;
   }
 
   /* Save an edited student. Marks belong to a class's subjects, so on a class
@@ -2451,7 +2482,13 @@
     }
     if (act === "rf") { const cid = v === "" ? "" : Number(v); if (ui.classFilter !== cid) ui.resultExam = ""; ui.classFilter = cid; ui.search = ""; route(); return; }
     if (act === "lb") { const cid = v === "" ? "" : Number(v); if (ui.lbClass !== cid) ui.lbExam = ""; ui.lbClass = cid; route(); return; }
-    if (["tab","edit-student","edit-exam","cancel-edit","imode","template","cancel-import","confirm-import","goto-entry","pick-class","del-class","del-subj","del-student","del-exam"].includes(act)&&!state.answerKeyEditor)return;
+    if (["tab","student-register-clear","edit-student","edit-exam","cancel-edit","imode","template","cancel-import","confirm-import","goto-entry","pick-class","del-class","del-subj","del-student","del-exam"].includes(act)&&!state.answerKeyEditor)return;
+    if(act==="student-register-clear"){
+      ui.studentSearch="";ui.studentClassFilter="";ui.studentGroupFilter="";
+      const search=$("#adminStudentSearch"),cls=$("#studentClassFilter"),group=$("#studentGroupFilter");
+      if(search)search.value="";if(cls)cls.value="";if(group)group.value="";
+      updateStudentRegister();return;
+    }
     if (act === "tab") { if(ui.adminTab==="keys"&&ui.keyDraft)collectKeyRows(); ui.adminTab = v; ui.preview = null; ui.editStudent = ui.editExam = null; route(); return; }
     if (act === "edit-student") {
       ui.editStudent = id; ui.adminTab = "students";
@@ -2483,7 +2520,7 @@
     try {
       if (act === "del-class") { await DB.removeById("classes", id); toast("Class deleted", "success"); }
       else if (act === "del-subj") { await DB.removeById("subjects", id); toast("Subject removed", "success"); }
-      else if (act === "del-student") { await DB.removeById("students", id); toast("Student deleted", "success"); }
+      else if (act === "del-student") { const st=stuMap().get(id);if(!st||!confirm("Delete "+st.name+" and all their marks?"))return;await DB.removeById("students", id); toast("Student deleted", "success"); }
       else if (act === "del-exam") { await DB.removeById("exams", id); toast("Exam deleted", "success"); }
       else return;
       await refresh();
@@ -2654,7 +2691,8 @@
         route(); return;
       }
       if(el.dataset.change==="lb-group"){ui.lbGroup=el.value;route();return;}
-      if(el.dataset.change==="student-group"&&state.answerKeyEditor){ui.studentGroupFilter=el.value;route();return;}
+      if(el.dataset.change==="student-group"&&state.answerKeyEditor){ui.studentGroupFilter=el.value;updateStudentRegister();return;}
+      if(el.dataset.change==="student-class"&&state.answerKeyEditor){ui.studentClassFilter=el.value;updateStudentRegister();return;}
       if (el.dataset.change === "entry-exam") ui.entryExam = Number(el.value);
       if (el.dataset.change === "entry-class") ui.entryClass = Number(el.value);
       route();
@@ -2687,6 +2725,7 @@
   });
 
   document.addEventListener("input", (ev) => {
+    if(ev.target.id==="adminStudentSearch"&&state.answerKeyEditor){ui.studentSearch=ev.target.value;updateStudentRegister();return;}
     if(ev.target.closest("#answerKeyForm")&&ui.keyDraft) ui.keyDraft.dirty=true;
     if (ev.target.id === "searchInput") {
       ui.search = ev.target.value;

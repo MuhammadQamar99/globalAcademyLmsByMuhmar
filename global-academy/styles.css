@@ -783,3 +783,22 @@ code.inline {
 .staff-badge { margin: 3px 4px 3px 0; white-space: normal; }
 .staff-reset { margin-top: 22px; padding-top: 18px; border-top: 1px solid var(--line, #dce3ec); }
 @media(max-width:580px) { .staff-check-grid { grid-template-columns: 1fr 1fr; } .staff-form .btn { width: 100%; } }
+
+/* Admin student register: compact controls and individual class sections. */
+.student-register-filters {
+  display:grid;
+  grid-template-columns:minmax(220px,2fr) minmax(165px,1fr) minmax(155px,1fr) auto;
+  gap:12px;align-items:end;
+}
+.student-register-filters .field { min-width:0; }
+.student-register-filters .input { width:100%;min-width:0; }
+.student-register-filters .btn { white-space:nowrap; }
+.student-register-summary { display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:4px 0 12px;padding:2px 3px;color:var(--navy,#153d64); }
+.student-class-head { align-items:center;gap:12px;flex-wrap:wrap; }
+.student-class-head h3 { margin:0 0 2px; }
+.student-register-badges { display:flex;gap:6px;flex-wrap:wrap;align-items:center; }
+.student-class-register .student-register-actions { text-align:right;white-space:nowrap; }
+.student-class-register .student-register-actions .btn-link { margin-left:7px; }
+.student-register-table { min-width:580px; }
+@media(max-width:920px){.student-register-filters{grid-template-columns:1fr 1fr}.student-search-field{grid-column:1/-1}}
+@media(max-width:570px){.student-register-filters{grid-template-columns:1fr}.student-search-field{grid-column:auto}.student-register-filters .btn{width:100%}.student-class-head{align-items:flex-start}.student-register-badges{width:100%}}
