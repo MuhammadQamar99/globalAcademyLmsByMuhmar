@@ -63,7 +63,7 @@ const Notes = (() => {
   function card(n,admin) {
     const s=subject(n.subject_id);
     return `<article class="card notes-card"><div class="card-body">
-      <div class="notes-card-top"><span class="badge ${n.kind==="mcq"?"gold":"blue"}">${esc(kinds[n.kind]||"Resource")}</span>${admin?`<span class="badge ${n.published?"green":"gray"}">${n.published?"Published":"Draft"}</span>`:""}</div>
+      <div class="notes-card-top"><span class="badge ${n.kind==="mcq"?"gold":"blue"}">${esc(kinds[n.kind]||"Resource")}</span>${admin?`<span class="badge ${n.published?"green":"gray"}">${n.published?"Published":n.submitted_by?"Teacher draft":"Draft"}</span>`:""}</div>
       <h3>${esc(n.title)}</h3><div class="notes-meta">${esc(className(s?.class_id))} · ${esc(s?.name)} · ${esc(n.chapter)}</div>
       ${n.description?`<p class="notes-description">${esc(n.description)}</p>`:""}
       <div class="notes-file"><span aria-hidden="true">📄</span><div><strong>${esc(n.file_name)}</strong><div class="card-note">${esc(fileLabel(n))} · ${sizeLabel(n.file_size)}</div></div></div>
@@ -205,5 +205,5 @@ const Notes = (() => {
       if(act==="delete"){await DB.removeWhere("study_notes",{id:n.id});let warning="";try{await DB.removeUnlinkedNoteFile(n.file_path);}catch(e){warning=" File cleanup failed; resource is no longer visible.";}if(same(editId,n.id))editId=null;await load(state);rerender(true);notify("Resource deleted."+warning,warning?"error":"success");}
     }catch(e){notify(e.message,"error");}finally{busy=false;btn.disabled=false;}
   });
-  return {load,signOut,publicPage:()=>content(false),adminPage:()=>content(true)};
+  return {load,signOut,ownDrafts:userId=>rows.filter(n=>n.submitted_by===userId),publicPage:()=>content(false),adminPage:()=>content(true)};
 })();

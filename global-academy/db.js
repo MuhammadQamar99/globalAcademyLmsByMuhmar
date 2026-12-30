@@ -183,7 +183,8 @@ const DB = (() => {
       // Read all pages in stable order so older tests never disappear.
       const order = table === "parent_contacts" ? "student_id" :
         table === "test_answer_keys" ? "class_id,exam_id" :
-        table === "test_answer_key_editors" ? "user_id" :
+        table === "test_answer_key_editors" || table === "teacher_profiles" ? "user_id" :
+        table === "teacher_subjects" ? "user_id,subject_id" :
         table === "exam_subject_max" ? "exam_id,subject_id" : "id";
       const result = [];
       for (;;) {
@@ -194,7 +195,7 @@ const DB = (() => {
       }
     }
     let rows=demoDB[table] || [];
-    if(table==="test_answer_key_editors") return Auth.isSignedIn() ? [{user_id:"demo"}] : [];
+    if(table==="test_answer_key_editors") return !CLOUD_OK && Auth.isSignedIn() ? [{user_id:"demo"}] : [];
     if((table==="test_answer_keys" || table==="study_notes") && !Auth.isSignedIn()) rows=rows.filter(r=>r.published);
     return rows.map(r => Object.assign({}, r));
   }
@@ -414,6 +415,14 @@ const DB = (() => {
     }
   }
 
+  async function teacherAdmin(data) {
+    if(mode!=="cloud")throw new Error("Real staff accounts require the live database.");
+    const token=await Auth.getToken(); if(!token)throw new Error("Sign in as academy admin.");
+    const res=await fetch(URL_.replace(/\/$/,"")+"/functions/v1/teacher-admin",{method:"POST",headers:{apikey:KEY,Authorization:"Bearer "+token,"Content-Type":"application/json"},body:JSON.stringify(data)});
+    let result;try{result=await res.json();}catch{throw new Error("Teacher management is unavailable.");}
+    if(!res.ok||!result.ok)throw new Error(result.error||"Teacher account operation failed.");
+    return result;
+  }
   async function resetDemo() {
     localStorage.removeItem(LS_KEY);
     demoDB = loadDemo();
@@ -423,7 +432,7 @@ const DB = (() => {
   }
 
   return {
-    init, list, insert, upsert, update, removeWhere, removeById, replaceMarks, resetDemo,
+    init, list, insert, upsert, update, removeWhere, removeById, replaceMarks, resetDemo, teacherAdmin,
     uploadAnswerFile, downloadAnswerFile, removeUnlinkedAnswerFile,
     uploadNoteFile, downloadNoteFile, removeUnlinkedNoteFile,
     get mode() { return mode; },

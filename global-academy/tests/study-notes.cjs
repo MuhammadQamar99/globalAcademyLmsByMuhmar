@@ -11,7 +11,7 @@ w.URL.createObjectURL=blob=>{downloaded={size:blob.size,type:blob.type};return '
 w.URL.revokeObjectURL=()=>{};
 w.HTMLAnchorElement.prototype.click=function(){downloaded.filename=this.download;};
 w.addEventListener('error',e=>{throw e.error||Error(e.message)});
-w.eval(['auth.js','db.js','notes.js','app.js'].map(read).join('\n'));
+w.eval(['auth.js','db.js','notes.js','staff.js','app.js'].map(read).join('\n'));
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
 const q=s=>{const el=d.querySelector(s);assert.ok(el,'missing '+s);return el;};
 const contains=(s,v)=>q(s).textContent.includes(v);

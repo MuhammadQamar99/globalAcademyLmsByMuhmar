@@ -767,3 +767,19 @@ code.inline {
 .notes-upload .card-note { margin-top:8px }
 @media(max-width:900px){.notes-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.notes-filters{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:580px){.notes-grid,.notes-form-grid{grid-template-columns:1fr}.notes-filters{grid-template-columns:1fr 1fr}.notes-actions .btn{min-height:40px}.notes-card .card-body{padding:14px}.notes-filters .input{font-size:13px}.notes-form-grid .input{font-size:16px}}
+
+/* Staff provisioning & scoped teacher workspace */
+.staff-authority { border-left: 4px solid var(--gold, #b98b35); }
+.staff-authority p { margin: 0 0 10px; line-height: 1.55; }
+.staff-authority p:last-child { margin-bottom: 0; }
+.staff-form { display: grid; gap: 16px; }
+.staff-assignments { border: 1px solid var(--line, #dce3ec); border-radius: 12px; padding: 12px; margin: 0; min-width: 0; }
+.staff-assignments legend { font-weight: 700; padding: 0 6px; color: var(--navy, #233957); }
+.staff-class-group { padding: 10px 0; border-bottom: 1px solid var(--line, #e6ebf2); }
+.staff-class-group:last-child { border-bottom: 0; }
+.staff-check-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(150px,1fr)); gap: 7px 12px; margin-top: 8px; }
+.staff-check { display: flex; gap: 7px; align-items: center; cursor: pointer; min-width: 0; font-size: 14px; }
+.staff-check input { flex: 0 0 auto; width: 17px; height: 17px; accent-color: var(--navy, #233957); }
+.staff-badge { margin: 3px 4px 3px 0; white-space: normal; }
+.staff-reset { margin-top: 22px; padding-top: 18px; border-top: 1px solid var(--line, #dce3ec); }
+@media(max-width:580px) { .staff-check-grid { grid-template-columns: 1fr 1fr; } .staff-form .btn { width: 100%; } }

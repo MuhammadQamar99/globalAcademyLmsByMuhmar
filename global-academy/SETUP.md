@@ -350,3 +350,34 @@ Apply `migrations/study-notes.sql` once in the linked Supabase project before pu
 - Local demo mode uses browser storage and has a 1 MB/file limit; it does not upload to the live project.
 
 Regression tests: `tests/study-notes.cjs` (jsdom), `tests/study-notes-rls.cjs` (PGlite), and `tests/study-notes-browser.cjs` (Playwright with Chromium) use isolated demo or fictional fixtures.
+
+## Teacher accounts (administrator remains in control)
+
+Run `migrations/teacher-accounts.sql` **after** class tests, answer keys, parent
+contacts, and study notes. This migration preserves the existing explicit
+`test_answer_key_editors` grant as the administrator allowlist. It changes all
+formerly broad authenticated write policies to administrator-only, with narrow
+teacher exceptions. Do not re-run the earlier broad “admin write” or parent
+contacts policies after this migration. If enabling optional
+`exam_subject_max` later, use an admin-only `public.ga_is_admin()` write policy,
+never a generic signed-in-user policy.
+
+Deploy `supabase/functions/teacher-admin/index.ts` as the `teacher-admin`
+Supabase Edge Function with JWT verification enabled. It independently checks
+the verified Auth user against the existing administrator grant; never put
+the service-role key in browser JavaScript. The function allows an admin to
+create a real email/password teacher login, change assignments/status and
+reset the password. No teacher can grant themselves access. Use the
+**Admin → Teacher Accounts** page to create the account and privately provide
+the initial password. There is no public signup or automatic invitation.
+Teacher logins use the same sign-in screen and receive a separate Teacher
+Workspace restricted to their assigned subjects. Suspending or revoking a
+teacher's assignment immediately blocks writes, even in an old open session.
+
+Teachers may create subject-specific tests, enter and correct scores for
+existing enrolled students in assigned class/subject tests, and submit notes
+for approval. Empty teacher marks don't delete saved scores. Only the admin
+can manage enrollment, edit/delete tests, remove marks, change permissions,
+publish resources or answer keys, and use parent contacts/WhatsApp reports.
+Previously published material remains public. The existing student results
+are public as before; the scope restriction governs editing, not public reads.

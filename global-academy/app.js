@@ -30,6 +30,7 @@
   /* ---------------- state ---------------- */
   const state = { classes: [], subjects: [], students: [], exams: [], marks: [], subjectMax: new Map(), subjectMaxReady: true, examClassReady: true, parentContacts: [], parentContactError: "", ready: false };
   state.answerKeys=[]; state.answerKeyEditor=false; state.answerKeyError="";
+  state.staffRole="visitor"; state.teacherProfile=null; state.teacherProfiles=[]; state.teacherAssignments=[]; state.staffError="";
   const ui = {
     search: "", studentId: null, classFilter: "", lbClass: "",
     resultExam: "", lbExam: "", detailExam: "",
@@ -60,18 +61,29 @@
     state.marks = marks;
     state.subjectMaxReady = subjectMax !== null;
     state.subjectMax = new Map((subjectMax || []).map(x => [x.exam_id + "|" + x.subject_id, Number(x.max_marks)]));
-    state.parentContacts = [];
-    state.parentContactError = "";
-    if (Auth.isSignedIn() && DB.mode === "cloud") {
-      try { state.parentContacts = await DB.list("parent_contacts"); }
-      catch (e) { state.parentContactError = e.message || "Parent contacts could not be loaded."; }
-    }
+    state.parentContacts=[]; state.parentContactError="";
     state.answerKeys=[]; state.answerKeyEditor=false; state.answerKeyError="";
+    state.staffRole="visitor"; state.teacherProfile=null; state.teacherProfiles=[]; state.teacherAssignments=[]; state.staffError="";
     try {
       state.answerKeys=await DB.list("test_answer_keys");
       if(Auth.isSignedIn())state.answerKeyEditor=(await DB.list("test_answer_key_editors")).length>0;
     }catch(e){state.answerKeys=[];state.answerKeyEditor=false;state.answerKeyError=e.message||"Answer-key setup unavailable.";}
+    if(Auth.isSignedIn()){
+      state.staffRole=state.answerKeyEditor?"admin":"blocked";
+      if(DB.mode==="cloud"){
+        try{
+          const [profiles,assignments]=await Promise.all([DB.list("teacher_profiles"),DB.list("teacher_subjects")]);
+          state.teacherProfiles=profiles;state.teacherAssignments=assignments;
+          if(!state.answerKeyEditor){state.teacherProfile=profiles[0]||null;state.staffRole=state.teacherProfile?.active?"teacher":"blocked";}
+        }catch(e){state.staffError=e.message||"Staff setup unavailable.";}
+      }
+      if(state.answerKeyEditor&&DB.mode==="cloud"){
+        try{state.parentContacts=await DB.list("parent_contacts");}
+        catch(e){state.parentContactError=e.message||"Parent contacts could not be loaded.";}
+      }
+    }
     await Notes.load(state);
+    Staff.connect(state,toast,refresh,route);
     state.ready = true;
   }
 
@@ -99,6 +111,7 @@
   const examMap = () => new Map(state.exams.map(e => [e.id, e]));
   const stuMap = () => new Map(state.students.map(s => [s.id, s]));
   const classSubjects = cid => state.subjects.filter(s => s.class_id === cid);
+  const examSubjects = (exam,cid) => classSubjects(cid).filter(s => !exam?.subject_id || s.id === exam.subject_id);
   const classStudents = cid => state.students
     .filter(s => s.class_id === cid)
     .sort((a, b) => String(a.roll_no).localeCompare(String(b.roll_no)));
@@ -199,10 +212,10 @@
 
   /* Class subjects as columns/rows, with Biology + Computer merged into one:
      [{ name, subjects: [one or two subjects] }] */
-  function subjectSlots(cid) {
-    const pair = electivePair(cid);
+  function subjectSlots(cid,exam=null) {
+    const pair = exam?.subject_id ? null : electivePair(cid);
     const slots = [];
-    classSubjects(cid).forEach(sj => {
+    examSubjects(exam,cid).forEach(sj => {
       if (!pair || !pair.includes(sj)) slots.push({ name: sj.name, subjects: [sj] });
       else if (!slots.some(x => x.subjects === pair)) {
         slots.push({ name: pair.map(x => x.name).join(" / "), subjects: pair });
@@ -390,7 +403,7 @@
   /* Private teacher dashboard. All recommendations are transparent rules,
      calculated on-device from scores. No inferred topic or attendance claims. */
   function adminAnalytics() {
-    if(!Auth.isSignedIn()) return "";
+    if(!state.answerKeyEditor) return "";
     const classes=state.classes;
     if(!classes.length) return `<div class="card"><div class="empty">Add a class to begin analyzing results.</div></div>`;
     if(!classes.some(c=>c.id===ui.analyticsClass)) {ui.analyticsClass=classes[0].id;ui.analyticsExam="";}
@@ -753,7 +766,7 @@
       <div class="card-body" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
         <button class="btn gold" data-act="result-pdf" data-id="${s.id}">Preview / Save Result PDF</button>
         <button class="btn btn-ghost" data-act="weekly-report" data-id="${s.id}">Weekly Parent Report</button>
-        ${Auth.isSignedIn() ? `<form id="parentContactForm" style="display:flex;gap:8px;align-items:end;flex-wrap:wrap">
+        ${state.answerKeyEditor ? `<form id="parentContactForm" style="display:flex;gap:8px;align-items:end;flex-wrap:wrap">
           <input type="hidden" name="student_id" value="${s.id}">
           <label class="field"><span>Private parent WhatsApp number (admin only)</span><input class="input" name="phone" type="tel" value="${esc(parentContact ? parentContact.whatsapp_phone : "")}" placeholder="+923001234567" pattern="\\+?[0-9 ()-]{8,20}" required></label>
           <button class="btn" type="submit">Save contact</button>
@@ -771,7 +784,7 @@
             <div class="student-meta">${esc(s.roll_no)} · ${esc(className(s.class_id))}</div>
           </div>
           ${st.pct != null ? `<span class="badge ${gradeCls(st.grade)}" style="font-size:15px;padding:6px 16px">${st.grade}</span>` : ""}
-          ${Auth.isSignedIn() ? `<button class="btn btn-ghost btn-sm" data-act="edit-student" data-id="${s.id}">Edit</button>` : ""}
+          ${state.answerKeyEditor ? `<button class="btn btn-ghost btn-sm" data-act="edit-student" data-id="${s.id}">Edit</button>` : ""}
         </div>
         <div class="stat-strip">
           <div class="stat-pill"><div class="k">${test ? esc(test.name) : "Overall"}</div>
@@ -1175,7 +1188,7 @@
     const cid=ui.keyClass,exams=examsFor(cid);
     if(!exams.some(e=>e.id===ui.keyExam)){ui.keyExam=exams[0]?.id||"";ui.keyDraft=null;}
     const ex=exams.find(e=>e.id===ui.keyExam);
-    const toolbar=`<div class="card"><div class="card-head"><h3>📘 Answer Keys &amp; Solutions</h3><span class="badge navy">Staff only</span></div><div class="card-body"><div class="toolbar">
+    const toolbar=`<div class="card"><div class="card-head"><h3>📘 Answer Keys &amp; Solutions</h3><span class="badge navy">Admin only</span></div><div class="card-body"><div class="toolbar">
       <div class="field test-picker-field"><label for="keyClass">Class</label><select class="input" id="keyClass" data-change="key-class">${keyClassOptions(cid)||'<option value="">No classes</option>'}</select></div>
       <div class="field test-picker-field"><label for="keyExam">Test</label><select class="input" id="keyExam" data-change="key-exam">${exams.map(e=>`<option value="${e.id}" ${e.id===ui.keyExam?"selected":""}>${esc(e.name)}${findAnswerKey(cid,e.id)?.published?" · published":findAnswerKey(cid,e.id)?" · draft":""}</option>`).join("")||'<option value="">No tests for class</option>'}</select></div>
     </div><p class="card-note">Save privately as a draft before the test. Publish only once students may access the solutions.</p></div></div>`;
@@ -1297,8 +1310,8 @@
         <div class="auth-head">
           <img class="auth-logo" src="assets/logo.jpg" alt=""
                onerror="this.style.visibility='hidden'">
-          <h2>Admin Sign In</h2>
-          <div class="sub">Global Academy · Marks Management</div>
+          <h2>Admin &amp; Teacher Sign In</h2>
+          <div class="sub">Global Academy · Staff Workspace</div>
         </div>
         <div id="authError" class="auth-error" hidden></div>
         <form id="loginForm" class="auth-stack">
@@ -1314,7 +1327,7 @@
           ? "⚠️ <strong>Cannot reach Supabase</strong> — check the connection and Supabase project configuration, then reload."
           : Auth.isDemo()
             ? "📁 <strong>Demo mode</strong> — sample data lives only in this browser, so any email &amp; password will work here."
-            : "🔒 Only authorized staff can manage classes, students and marks."}</div>
+            : "🔒 Only the administrator controls permissions. Teachers have assigned class and subject access."}</div>
         <div style="text-align:center;margin-top:14px">
           <a href="#/home">← Back to results</a></div>
       </div>
@@ -1333,7 +1346,7 @@
     try {
       await Auth.signIn(email, pass);
       await loadAll();
-      toast("Signed in as " + Auth.email(), "success");
+      toast(state.staffRole==="blocked"?"Account has no active academy staff permissions.":"Signed in as " + Auth.email(),state.staffRole==="blocked"?"error":"success");
       route();
     } catch (e) {
       if (errBox) { errBox.textContent = e.message; errBox.hidden = false; }
@@ -1361,7 +1374,8 @@
       ["import", "Excel Import"],
       ["analytics", "📊 Analytics"],
       ["keys", "📘 Answer Keys"],
-      ["notes", "📚 Notes & MCQs"]
+      ["notes", "📚 Notes & MCQs"],
+      ["teachers", "👥 Teacher Accounts"]
     ];
     let body = "";
     if (ui.adminTab === "org") body = adminOrg();
@@ -1371,6 +1385,7 @@
     else if (ui.adminTab === "analytics") body = adminAnalytics();
     else if (ui.adminTab === "keys") body = adminAnswerKeys();
     else if (ui.adminTab === "notes") body = Notes.adminPage();
+    else if (ui.adminTab === "teachers") body = Staff.adminPage();
     else body = adminImport();
 
     return `
@@ -1566,6 +1581,7 @@
       <div class="card-head"><h3>${ed ? `Edit Exam: ${esc(ed.name)}` : "Add Exam"}</h3>
         <span class="card-note">To give one subject a different max, use the “Out of” row in Marks Entry</span></div>
       <div class="card-body">
+        ${ed?.subject_id?`<p class="card-note">Subject-specific test: ${esc(subjMap().get(ed.subject_id)?.name||"Assigned subject")}. Its class and subject cannot be changed here.</p>`:""}
         <form id="examForm" class="toolbar">
           <input type="hidden" name="edit_id" value="${ed ? ed.id : ""}">
           <div class="field"><label>Exam name</label>
@@ -1576,7 +1592,7 @@
           <div class="field"><label>Date (optional)</label>
             <input class="input" name="exam_date" type="date" style="min-width:150px" value="${ed ? esc(ed.exam_date) : ""}"></div>
           ${state.examClassReady ? `<div class="field"><label>For</label>
-            <select class="input" name="class_id" ${ed && ed.class_id == null ? "" : "required"}>
+            <select class="input" name="class_id" ${ed && ed.class_id == null ? "" : "required"} ${ed?.subject_id?"disabled":""}>
               <option value="" ${!ed || ed.class_id == null ? "selected" : ""} ${ed && ed.class_id == null ? "" : "disabled"}>${ed && ed.class_id == null ? "Legacy shared exam" : "Choose a class"}</option>
               ${state.classes.map(c => `<option value="${c.id}" ${ed && ed.class_id === c.id ? "selected" : ""}>${esc(c.name)} only</option>`).join("")}
             </select></div>` : ""}
@@ -1604,7 +1620,7 @@
             return `<tr>
               <td class="strong">${esc(ex.name)}</td>
               <td>${ex.class_id == null ? `<span class="badge gray">Legacy shared</span>`
-                : `<span class="badge blue">${esc(className(ex.class_id))}</span>`}</td>
+                : `<span class="badge blue">${esc(className(ex.class_id))}</span>${ex.subject_id?`<div class="card-note">${esc(subjMap().get(ex.subject_id)?.name||"Subject-specific")}</div>`:""}`}</td>
               <td>${esc(ex.exam_date || "—")}</td>
               <td class="num">${fmt(ex.max_marks)}${differs ? `<div style="font-size:11.5px;color:var(--muted)">some differ</div>` : ""}</td>
               <td class="num">${ms.length}</td>
@@ -1635,7 +1651,7 @@
         Add one in the Exams tab.</div></div>`;
     }
     ui.entryExam = exam.id;
-    const slots = subjectSlots(cid);
+    const slots = subjectSlots(cid,exam);
     const studs = classStudents(cid);
     const existing = new Map();
     state.marks.forEach(m => {
@@ -1727,7 +1743,7 @@
         <input type="hidden" name="exam_id" value="${exam.id}"><input type="hidden" name="class_id" value="${cid}">
         <div class="field"><label>Student name</label><input class="input" name="name" required placeholder="Existing or new student"></div>
         <div class="field"><label>Roll number (if known)</label><input class="input" name="roll_no" placeholder="Optional"></div>
-        <div class="field"><label>Subject</label><select class="input" name="subject_id">${classSubjects(cid).map(sj => `<option value="${sj.id}">${esc(sj.name)} (out of ${fmt(maxOf(exam,sj.id))})</option>`).join("")}</select></div>
+        <div class="field"><label>Subject</label><select class="input" name="subject_id">${examSubjects(exam,cid).map(sj => `<option value="${sj.id}">${esc(sj.name)} (out of ${fmt(maxOf(exam,sj.id))})</option>`).join("")}</select></div>
         <div class="field"><label>Obtained marks</label><input class="input" name="obtained" type="number" min="0" step="0.5" required></div>
         <button class="btn gold" type="submit">Save result</button>
       </form></div></div>`;
@@ -1907,7 +1923,7 @@
           ${mode === "marks" ? `<div class="field"><label>Exam</label>
             <select class="input" id="impExam">${examOptions(examsFor(ui.impClass), ui.impExam)}</select></div>
             <div class="field"><label>Subject for generic Marks column</label>
-              <select id="impSubject" class="input"><option value="">Match subject headers automatically</option>${classSubjects(ui.impClass).map(sj => `<option value="${sj.id}" ${ui.impSubject === sj.id ? "selected" : ""}>${esc(sj.name)}</option>`).join("")}</select></div>` : ""}
+              <select id="impSubject" class="input"><option value="">Match subject headers automatically</option>${examSubjects(examMap().get(ui.impExam),ui.impClass).map(sj => `<option value="${sj.id}" ${ui.impSubject === sj.id ? "selected" : ""}>${esc(sj.name)}</option>`).join("")}</select></div>` : ""}
         </div>
 
         <div class="drop-zone" id="dropZone">
@@ -2087,11 +2103,11 @@
     const cls = state.classes.find(c => c.id === cid);
     if (!cls) return { kind: "error", message: "Select a class first." };
 
-    const subjects = classSubjects(cid);
     const exam = kind === "marks"
       ? examsFor(cid).find(e => e.id === Number(($("#impExam") || {}).value))
       : null;
     if (kind === "marks" && !exam) return { kind: "error", message: "Select an exam first." };
+    const subjects=examSubjects(exam,cid);
 
     if (!rows.length) return { kind: "error", message: "The file appears to be empty." };
     if (rows.length < 2) return { kind: "error", message: "No data rows found (header row required)." };
@@ -2113,7 +2129,7 @@
       if (i === rollIdx || i === nameIdx || !h) return;
       const generic = /^(?:marks|obtained marks|marks obtained|obtained|score|mcqs? marks|marks scored|total marks obtained)(?:\s*\(?\s*(?:out of |\/)?\d+(?:[. ]\d+)?\)?)?$/.test(h);
       const match = subjects.find(sj => norm(sj.name) === h) ||
-        (generic && subjects.find(sj => sj.id === Number(($("#impSubject") || {}).value)));
+        (generic && (subjects.find(sj => sj.id === Number(($("#impSubject") || {}).value)) || (exam?.subject_id && subjects[0])));
       if (match) {
         if (subjectIds.includes(match.id)) { duplicateCols.push(match.name); return; }
         subjectIds.push(match.id); subjectNames.push(match.name); colToSubj[i] = match.id;
@@ -2275,7 +2291,7 @@
 
     const exam = examsFor(cid).find(e => e.id === Number(($("#impExam") || {}).value));
     if (!exam) { toast("Select an exam first", "error"); return; }
-    const subjects = classSubjects(cid);
+    const subjects = examSubjects(exam,cid);
     const existing = new Map();
     state.marks.forEach(m => {
       if (m.exam_id === exam.id) existing.set(m.student_id + "|" + m.subject_id, m.obtained);
@@ -2315,10 +2331,12 @@
     } else if (page === "admin") {
       if (!Auth.isSignedIn()) {
         view.innerHTML = loginPage();
-      } else {
+      } else if(state.answerKeyEditor) {
         view.innerHTML = pageAdmin();
         wireMarksGrid();
-      }
+      } else if(state.staffRole==="teacher") {
+        view.innerHTML = Staff.teacherPage();
+      } else {view.innerHTML=Staff.blockedPage();}
     } else {
       view.innerHTML = pageHome();
       wireHome();
@@ -2367,7 +2385,7 @@
       if (student && examsFor(student.class_id).some(ex=>ex.id===id)) ui.detailExam=id;
       route(); return;
     }
-    if (act === "analytics-test" && Auth.isSignedIn()) {
+    if (act === "analytics-test" && state.answerKeyEditor) {
       if (examsFor(ui.analyticsClass).some(ex=>ex.id===id)) ui.analyticsExam=id;
       route(); return;
     }
@@ -2391,6 +2409,7 @@
     }
     if (act === "rf") { const cid = v === "" ? "" : Number(v); if (ui.classFilter !== cid) ui.resultExam = ""; ui.classFilter = cid; ui.search = ""; route(); return; }
     if (act === "lb") { const cid = v === "" ? "" : Number(v); if (ui.lbClass !== cid) ui.lbExam = ""; ui.lbClass = cid; route(); return; }
+    if (["tab","edit-student","edit-exam","cancel-edit","imode","template","cancel-import","confirm-import","goto-entry","pick-class","del-class","del-subj","del-student","del-exam"].includes(act)&&!state.answerKeyEditor)return;
     if (act === "tab") { if(ui.adminTab==="keys"&&ui.keyDraft)collectKeyRows(); ui.adminTab = v; ui.preview = null; ui.editStudent = ui.editExam = null; route(); return; }
     if (act === "edit-student") {
       ui.editStudent = id; ui.adminTab = "students";
@@ -2413,7 +2432,7 @@
     if (act === "signout") {
       await Auth.signOut();
       ui.keyDraft=null; state.answerKeys=state.answerKeys.filter(k=>k.published); state.answerKeyEditor=false; Notes.signOut();
-      state.parentContacts = [];
+      state.parentContacts = [];state.staffRole="visitor";state.teacherProfile=null;state.teacherProfiles=[];state.teacherAssignments=[];Staff.reset();
       toast("Signed out", "success");
       route();
       return;
@@ -2441,10 +2460,11 @@
     const form = ev.target;
     ev.preventDefault();
     if (form.id === "loginForm") { await handleLogin(form); return; }
+    if(!state.answerKeyEditor)return;
     try {
       if(form.id==="answerKeyForm"){await saveAnswerKey(ev.submitter?.value==="publish");return;}
       if (form.id === "parentContactForm") {
-        if (!Auth.isSignedIn()) { toast("Admin sign-in required", "error"); return; }
+        if (!state.answerKeyEditor) { toast("Admin sign-in required", "error"); return; }
         if (DB.mode !== "cloud") { toast("Connect Supabase to store private contact details securely", "error"); return; }
         const phone = form.elements.phone.value.replace(/[\s()-]/g, "");
         if (!/^\+?\d{8,15}$/.test(phone)) { toast("Enter a valid international phone number", "error"); return; }
@@ -2531,7 +2551,7 @@
       } else if (form.id === "quickResultForm") {
         const cid = Number(form.elements.class_id.value);
         const exam = examsFor(cid).find(ex => ex.id === Number(form.elements.exam_id.value));
-        const sj = classSubjects(cid).find(s => s.id === Number(form.elements.subject_id.value));
+        const sj = examSubjects(exam,cid).find(s => s.id === Number(form.elements.subject_id.value));
         if (!exam || !sj) throw new Error("Test or subject is not in this class.");
         const v = Number(form.elements.obtained.value);
         if (form.elements.obtained.value.trim() === "" || !Number.isFinite(v) || v < 0 || v > maxOf(exam,sj.id)) throw new Error("Marks must be between 0 and " + maxOf(exam,sj.id));
@@ -2584,7 +2604,7 @@
         return;
       }
       if (el.dataset.change === "analytics-class") {
-        if (Auth.isSignedIn()) {ui.analyticsClass=Number(el.value);ui.analyticsExam="";}
+        if (state.answerKeyEditor) {ui.analyticsClass=Number(el.value);ui.analyticsExam="";}
         route(); return;
       }
       if (el.dataset.change === "entry-exam") ui.entryExam = Number(el.value);
@@ -2612,7 +2632,7 @@
       }catch(e){toast(e.message,"error");ev.target.value="";}return;
     }
     if(ev.target.id==="removeKeyFile" && ui.keyDraft){ui.keyDraft.removeFile=ev.target.checked;ui.keyDraft.dirty=true;}
-    if (ev.target.id === "fileInput" && ev.target.files.length) {
+    if (state.answerKeyEditor && ev.target.id === "fileInput" && ev.target.files.length) {
       await handleFile(ev.target.files[0]);
       ev.target.value = "";
     }
@@ -2650,7 +2670,7 @@
   });
   document.addEventListener("drop", async ev => {
     const dz = ev.target.closest("#dropZone");
-    if (!dz) return;
+    if (!dz||!state.answerKeyEditor) return;
     ev.preventDefault();
     dz.classList.remove("dragover");
     const f = ev.dataTransfer.files && ev.dataTransfer.files[0];
