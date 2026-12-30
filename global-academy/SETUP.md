@@ -381,3 +381,23 @@ can manage enrollment, edit/delete tests, remove marks, change permissions,
 publish resources or answer keys, and use parent contacts/WhatsApp reports.
 Previously published material remains public. The existing student results
 are public as before; the scope restriction governs editing, not public reads.
+
+## Biology / Computer Science student groups
+
+After `teacher-accounts.sql`, apply `migrations/student-elective-groups.sql`.
+The migration adds the optional enrollment attribute `students.elective_group`
+(`biology`, `computer`, or unassigned), and automatically identifies a group only
+when historical marks identify exactly one elective. It never deletes marks.
+Resolve unassigned or mixed-history enrollments from **Admin → Students** using
+the group filter and Edit. A group may also be supplied in a roster or marks
+spreadsheet as `Group` (Biology or Computer Science). A first unambiguous
+elective result entered by an admin establishes the group; teacher accounts
+cannot change enrollment groups.
+
+Teacher Workspace calls the authenticated `ga_teacher_roster` RPC for eligible
+students only. Its marks RLS policy enforces both class/subject assignment and
+the student's group; a computer teacher cannot enter Biology-student scores
+and vice versa. Shared subjects cover both groups. Published public results
+remain public as before. Existing conflicting historical scores are retained
+but excluded from group-based cumulative totals and cannot be accidentally
+cleared by the marks grid. The leaderboard has an optional elective filter.

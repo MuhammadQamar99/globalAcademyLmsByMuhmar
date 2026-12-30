@@ -200,6 +200,22 @@ const DB = (() => {
     return rows.map(r => Object.assign({}, r));
   }
 
+  function demoElective(rows){
+    // Mirror the live elective lock in browser-only demo data.
+    const inferred=new Map();
+    for(const row of rows){
+      const subj=demoDB.subjects.find(s=>s.id===row.subject_id);
+      const name=String(subj?.name||"").toLowerCase().replace(/[^a-z]+/g," ").trim();
+      const kind=/^bio(logy)?$/.test(name)?"biology":/^(cs|ict|comp|comput[a-z]*)( (sci|science|sciences|studies))?$/.test(name)?"computer":null;
+      if(!kind)continue;
+      const st=demoDB.students.find(s=>s.id===row.student_id);
+      if(!st)continue;
+      if(st.elective_group&&st.elective_group!==kind||inferred.has(st.id)&&inferred.get(st.id)!==kind)throw Error("Wrong elective group.");
+      if(!st.elective_group)inferred.set(st.id,kind);
+    }
+    inferred.forEach((group,id)=>{demoDB.students.find(st=>st.id===id).elective_group=group;});
+  }
+
   async function insert(table, rows) {
     const arr = Array.isArray(rows) ? rows : [rows];
     if (mode === "cloud") {
@@ -210,6 +226,7 @@ const DB = (() => {
       });
       return out;
     }
+    if(table==="marks")demoElective(arr);
     const seqKey = table;
     arr.forEach(r => {
       if (r.id == null) r.id = (demoDB.seq[seqKey] = (demoDB.seq[seqKey] || 0) + 1);
@@ -229,6 +246,7 @@ const DB = (() => {
       });
     }
     // demo: merge on conflict columns
+    if(table==="marks")demoElective(arr);
     const cols = (onConflict || "id").split(",");
     arr.forEach(r => {
       const found = demoDB[table].find(row => cols.every(c => row[c] === r[c]));
@@ -316,19 +334,20 @@ const DB = (() => {
   }
 
   /* Replace all marks of (exam, students) with the given rows */
-  async function replaceMarks(examId, studentIds, rows) {
+  async function replaceMarks(examId, studentIds, rows,editableCells=null) {
     if (mode === "cloud") {
       // Write valid scores first. Only remove records explicitly cleared
       // from this exam after the upsert succeeds, never wipe history first.
       const wanted = new Set(rows.map(r => r.student_id + "|" + r.subject_id));
       const old = (await list("marks")).filter(m => m.exam_id === examId && studentIds.includes(m.student_id));
       if (rows.length) await upsert("marks", rows, "student_id,exam_id,subject_id");
-      const cleared = old.filter(m => !wanted.has(m.student_id + "|" + m.subject_id)).map(m => m.id);
+      const cleared = old.filter(m => (!editableCells||editableCells.has(m.student_id+"|"+m.subject_id))&&!wanted.has(m.student_id + "|" + m.subject_id)).map(m => m.id);
       for (let i = 0; i < cleared.length; i += 100) await removeWhere("marks", { id: cleared.slice(i,i+100) });
       return;
     }
+    demoElective(rows);
     demoDB.marks = demoDB.marks.filter(m =>
-      !(m.exam_id === examId && studentIds.includes(m.student_id)));
+      !(m.exam_id === examId && studentIds.includes(m.student_id) && (!editableCells||editableCells.has(m.student_id+"|"+m.subject_id))));
     rows.forEach(r => {
       r.id = (demoDB.seq.marks = (demoDB.seq.marks || 0) + 1);
       demoDB.marks.push(r);
@@ -415,6 +434,14 @@ const DB = (() => {
     }
   }
 
+  async function teacherRoster(){
+    if(mode!=="cloud")return [];
+    const result=[];
+    for(;;){
+      const page=await rest("/rest/v1/rpc/ga_teacher_roster?limit=500&offset="+result.length,{method:"POST",body:"{}"});
+      if(!page.length)return result;result.push(...page);
+    }
+  }
   async function teacherAdmin(data) {
     if(mode!=="cloud")throw new Error("Real staff accounts require the live database.");
     const token=await Auth.getToken(); if(!token)throw new Error("Sign in as academy admin.");
@@ -432,7 +459,7 @@ const DB = (() => {
   }
 
   return {
-    init, list, insert, upsert, update, removeWhere, removeById, replaceMarks, resetDemo, teacherAdmin,
+    init, list, insert, upsert, update, removeWhere, removeById, replaceMarks, resetDemo, teacherAdmin, teacherRoster,
     uploadAnswerFile, downloadAnswerFile, removeUnlinkedAnswerFile,
     uploadNoteFile, downloadNoteFile, removeUnlinkedNoteFile,
     get mode() { return mode; },

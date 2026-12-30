@@ -1,8 +1,8 @@
 const {JSDOM}=require("jsdom"),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
 const root=path.resolve(__dirname,".."),read=n=>fs.readFileSync(path.join(root,n),"utf8");
 const A="00000000-0000-4000-8000-000000000001",T="00000000-0000-4000-8000-000000000002";
-const data={classes:[{id:1,name:"Class 9"},{id:2,name:"Class 10"}],subjects:[{id:1,class_id:1,name:"Computer"},{id:2,class_id:1,name:"Mathematics"},{id:3,class_id:2,name:"Computer"}],
-  students:[{id:1,class_id:1,roll_no:"1",name:"Student Example A"},{id:2,class_id:2,roll_no:"2",name:"Student Example B"},{id:3,class_id:1,roll_no:"3",name:"Student Example C"}],
+const data={classes:[{id:1,name:"Class 9"},{id:2,name:"Class 10"}],subjects:[{id:1,class_id:1,name:"Computer"},{id:2,class_id:1,name:"Mathematics"},{id:3,class_id:2,name:"Computer"},{id:4,class_id:1,name:"Biology"}],
+  students:[{id:1,class_id:1,roll_no:"1",name:"Student Example A",elective_group:"computer"},{id:2,class_id:2,roll_no:"2",name:"Student Example B",elective_group:"computer"},{id:3,class_id:1,roll_no:"3",name:"Student Example C",elective_group:"computer"},{id:4,class_id:1,roll_no:"4",name:"Biology Example",elective_group:"biology"},{id:5,class_id:1,roll_no:"5",name:"Unassigned Example",elective_group:null}],
   exams:[{id:1,class_id:1,name:"Class 9 Test",max_marks:15,subject_id:null},{id:2,class_id:2,name:"Class 10 Test",max_marks:30,subject_id:null},{id:3,class_id:1,name:"Math Test",max_marks:25,subject_id:2}],
   marks:[{id:1,student_id:1,exam_id:1,subject_id:1,obtained:10},{id:2,student_id:1,exam_id:3,subject_id:2,obtained:15}],study_notes:[],
   teacher_profiles:[{user_id:T,email:"teacher@example.test",display_name:"Example Teacher",active:true}],teacher_subjects:[{user_id:T,subject_id:1}],parent_contacts:[],test_answer_keys:[],exam_subject_max:[]};
@@ -34,6 +34,14 @@ function mount(role){
     if(name==="parent_contacts"&&!admin)throw Error("teacher UI attempted private contact read");
     return response(data[name]||[]);
    }
+   if(name==="ga_teacher_roster"){
+    if(Number(url.searchParams.get("offset"))>0)return response([]);
+    if(!teacher||!data.teacher_profiles.find(t=>t.user_id===T).active)return response([]);
+    return response(data.teacher_subjects.filter(a=>a.user_id===T).flatMap(a=>{
+      const sub=data.subjects.find(s=>s.id===a.subject_id),kind=/computer/i.test(sub.name)?"computer":/biology/i.test(sub.name)?"biology":null;
+      return data.students.filter(s=>s.class_id===sub.class_id&&(!kind||kind===s.elective_group)).map(s=>({...s,student_id:s.id,subject_id:sub.id}));
+    }));
+   }
    if(name==="exams"){const out=payload.map(e=>({...e,id:Math.max(...data.exams.map(e=>e.id))+1}));data.exams.push(...out);return response(out,201);}
    if(name==="marks"){for(const p of payload){const ex=data.marks.find(m=>m.student_id===p.student_id&&m.exam_id===p.exam_id&&m.subject_id===p.subject_id);if(ex)Object.assign(ex,p);else data.marks.push({...p,id:data.marks.length+1});}return response(payload,201);}
    if(name==="study_notes"){data.study_notes.push(...payload.map(p=>({...p,id:"note-"+data.study_notes.length})));return response(payload,201);}
@@ -55,7 +63,7 @@ function mount(role){
  assert.equal(t.q("#teacherAssignment").options.length,1);
  assert.match(t.q("#teacherAssignment").textContent,/Class 9 · Computer/);
  assert.doesNotMatch(t.q("#teacherTestPick").textContent,/Class 10|Math Test/);
- assert.doesNotMatch(t.q("#teacherMarksForm").textContent,/Student Example B/);
+ assert.doesNotMatch(t.q("#teacherMarksForm").textContent,/Student Example B|Biology Example|Unassigned Example/);
  t.set("#teacherTestName","Subject Test");t.set("#teacherTestMax",20);t.submit("#teacherTestForm");
  await t.wait(()=>data.exams.some(e=>e.name==="Subject Test"),"create test");
  await t.wait(()=>t.q("#teacherTestPick").selectedOptions[0].textContent.includes("Subject Test"),"select new test");

@@ -32,12 +32,12 @@
   state.answerKeys=[]; state.answerKeyEditor=false; state.answerKeyError="";
   state.staffRole="visitor"; state.teacherProfile=null; state.teacherProfiles=[]; state.teacherAssignments=[]; state.staffError="";
   const ui = {
-    search: "", studentId: null, classFilter: "", lbClass: "",
+    search: "", studentId: null, classFilter: "", lbClass: "", lbGroup:"",
     resultExam: "", lbExam: "", detailExam: "",
     analyticsClass: "", analyticsExam: "",
     answerClass: "", answerExam: "", keyClass: "", keyExam: "", keyDraft: null,
     adminTab: "org", entryExam: "", entryClass: "",
-    editStudent: null, editExam: null,
+    editStudent: null, editExam: null, studentGroupFilter:"",
     importMode: "marks", impClass: "", impExam: "", impSubject: "", preview: null
   };
 
@@ -63,7 +63,7 @@
     state.subjectMax = new Map((subjectMax || []).map(x => [x.exam_id + "|" + x.subject_id, Number(x.max_marks)]));
     state.parentContacts=[]; state.parentContactError="";
     state.answerKeys=[]; state.answerKeyEditor=false; state.answerKeyError="";
-    state.staffRole="visitor"; state.teacherProfile=null; state.teacherProfiles=[]; state.teacherAssignments=[]; state.staffError="";
+    state.staffRole="visitor"; state.teacherProfile=null; state.teacherProfiles=[]; state.teacherAssignments=[]; state.teacherRoster=[];state.teacherRosterError=""; state.staffError="";
     try {
       state.answerKeys=await DB.list("test_answer_keys");
       if(Auth.isSignedIn())state.answerKeyEditor=(await DB.list("test_answer_key_editors")).length>0;
@@ -76,6 +76,7 @@
           state.teacherProfiles=profiles;state.teacherAssignments=assignments;
           if(!state.answerKeyEditor){state.teacherProfile=profiles[0]||null;state.staffRole=state.teacherProfile?.active?"teacher":"blocked";}
         }catch(e){state.staffError=e.message||"Staff setup unavailable.";}
+        if(state.staffRole==="teacher"){try{state.teacherRoster=await DB.teacherRoster();}catch(e){state.teacherRosterError=e.message||"Assigned roster unavailable.";}}
       }
       if(state.answerKeyEditor&&DB.mode==="cloud"){
         try{state.parentContacts=await DB.list("parent_contacts");}
@@ -93,11 +94,15 @@
     if (rankedMarks && rankedMarks.source === state.marks && rankedMarks.students === state.students) return rankedMarks;
     const byStudent = new Map(), byExamClass = new Map(), byCell = new Map();
     const students = new Map(state.students.map(s => [s.id,s]));
+    const subjects = new Map(state.subjects.map(s => [s.id,s]));
     for (const mark of state.marks) {
       const st = students.get(mark.student_id); if (!st) continue;
       const key = mark.exam_id + "|" + st.class_id;
-      if (!byExamClass.has(key)) byExamClass.set(key,new Set());
-      byExamClass.get(key).add(mark.subject_id);
+      const kind=electiveKind(subjects.get(mark.subject_id));
+      if(!Object.hasOwn(st,"elective_group")||!kind||st.elective_group===kind){
+        if (!byExamClass.has(key)) byExamClass.set(key,new Set());
+        byExamClass.get(key).add(mark.subject_id);
+      }
       if (!byStudent.has(st.id)) byStudent.set(st.id,[]);
       byStudent.get(st.id).push(mark);
       byCell.set(st.id + "|" + mark.exam_id + "|" + mark.subject_id,mark);
@@ -163,6 +168,7 @@
 
   function expectedSubjects(exam, student) {
     const published = publishedSubjects(exam, student.class_id);
+    if(Object.hasOwn(student,"elective_group"))return published.filter(sj=>!electiveKind(sj)||electiveKind(sj)===student.elective_group);
     const pair = electivePair(student.class_id);
     if (!pair) return published;
     const chosen = studentElective(student.id, pair, exam.id);
@@ -187,9 +193,15 @@
      The student's group is read from the marks already saved, so it is picked
      once in Marks Entry and remembered for every later exam. */
   const subjKey = name => String(name ?? "").toLowerCase().replace(/[^a-z]+/g, " ").trim();
-  const isBio = sj => /^bio(logy)?$/.test(subjKey(sj.name));
+  const isBio = sj => /^bio(logy)?$/.test(subjKey(sj?.name));
   const isComputer = sj =>
-    /^(cs|ict|comp|comput[a-z]*)( (sci|science|sciences|studies))?$/.test(subjKey(sj.name));
+    /^(cs|ict|comp|comput[a-z]*)( (sci|science|sciences|studies))?$/.test(subjKey(sj?.name));
+  const electiveKind=sj=>isBio(sj)?"biology":isComputer(sj)?"computer":null;
+  function historicalKinds(s){return [...new Set(state.marks.filter(m=>m.student_id===s.id).map(m=>electiveKind(subjMap().get(m.subject_id))).filter(Boolean))];}
+  function enrollmentGroup(s){if(!s)return null;if(Object.hasOwn(s,"elective_group"))return s.elective_group||null;const kinds=historicalKinds(s);return kinds.length===1?kinds[0]:null;}
+  const groupLabel=g=>g==="biology"?"Biology":g==="computer"?"Computer Science":"Unassigned";
+  const groupOptions=(g,placeholder="Unassigned / choose later")=>[["",placeholder],["biology","Biology"],["computer","Computer Science"]].map(([v,l])=>`<option value="${v}" ${(g||"")===v?"selected":""}>${esc(l)}</option>`).join("");
+  const groupAllowed=(s,sj)=>!electiveKind(sj)||!enrollmentGroup(s)||electiveKind(sj)===enrollmentGroup(s);
 
   /* [biology, computer] when the class offers both, otherwise null */
   function electivePair(cid) {
@@ -201,6 +213,7 @@
   /* Subject id of the student's group: this exam's mark first, then the most
      recent exam's. null = not known yet. */
   function studentElective(sid, pair, examId) {
+    const student=stuMap().get(sid);if(student&&Object.hasOwn(student,"elective_group"))return pair.find(sj=>electiveKind(sj)===student.elective_group)?.id||null;
     const ids = pair.map(sj => sj.id);
     const order = m => m.exam_id === examId
       ? state.exams.length : state.exams.findIndex(e => e.id === m.exam_id);
@@ -226,6 +239,7 @@
 
   /* Rows of one student's marks sheet: only the elective they actually take */
   function studentSubjects(s) {
+    if(Object.hasOwn(s,"elective_group"))return classSubjects(s.class_id).filter(sj=>!electiveKind(sj)||electiveKind(sj)===s.elective_group);
     return subjectSlots(s.class_id).flatMap(slot => {
       if (slot.subjects.length === 1) return slot.subjects;
       const taken = slot.subjects.filter(sj =>
@@ -503,9 +517,10 @@
     return counts;
   }
 
-  function topStudents(n, classId, examId = null) {
+  function topStudents(n, classId, examId = null, group=null) {
     let list = state.students;
     if (classId) list = list.filter(s => s.class_id === classId);
+    if(group)list=list.filter(s=>enrollmentGroup(s)===group);
     return list
       .map(s => ({ s, st: studentStats(s.id, examId) }))
       .filter(x => x.st.pct != null)
@@ -693,7 +708,7 @@
       return `<div class="result-row" data-act="open-student" data-id="${s.id}" data-exam="${testId ?? ""}">
         <div class="avatar">${initials(s.name)}</div><div class="result-main">
           <div class="result-name">${esc(s.name)}</div>
-          <div class="result-meta">${esc(s.roll_no)} · ${esc(className(s.class_id))}</div>
+          <div class="result-meta">${esc(s.roll_no)} · ${esc(className(s.class_id))} · ${esc(groupLabel(enrollmentGroup(s)))}</div>
         </div><div class="result-score">${st.pct != null
           ? `<div class="big pct ${pctCls(st.pct)}">${st.pct}%</div><div class="small">${fmt(st.obt)} / ${fmt(st.mx)} marks${test && !st.taken ? " · Not recorded" : ""}</div><span class="badge ${gradeCls(st.grade)}" style="margin-top:4px">${st.grade}</span>`
           : `<div class="big" style="color:var(--muted)">—</div><div class="small">${test ? "Not yet recorded / not applicable" : "no marks"}</div>`}</div>
@@ -987,7 +1002,7 @@
       <div class="header"><img class="logo" src="${logo}" alt="Global Academy logo">
       <div><div class="academy">Global Academy</div><div class="tag">Results portal · Sponsored by Muhmar Academy</div></div></div>
       <div class="tag">${esc(title)} · Generated ${esc(day)}</div>
-      <h1>${esc(student.name)}</h1><p class="meta">Roll no. ${esc(student.roll_no)} · ${esc(classLabel)}</p>
+      <h1>${esc(student.name)}</h1><p class="meta">Roll no. ${esc(student.roll_no)} · ${esc(classLabel)} · ${esc(groupLabel(enrollmentGroup(student)))}</p>
       <div class="scope"><b>Report scope:</b> ${esc(scope)}</div>
       <div class="stats">
       <div class="stat"><span>Total marks</span><strong>${st.mx ? fmt(st.obt)+" / "+fmt(st.mx) : "—"}</strong></div>
@@ -1046,9 +1061,10 @@
 
     const test = selectedClassExam(ui.lbClass,"lbExam");
     const testId = test ? test.id : null;
-    const picker = publicTestPicker(ui.lbClass,"lbExam","leaderboardTest");
-    const subtitle = `Top 10 students ${ui.lbClass ? "of " + esc(className(ui.lbClass)) : "across the school"} · ${test ? esc(test.name) + " only" : ui.lbClass ? "cumulative marks" : "cumulative percentage"} · missing results count as zero`;
-    const top = topStudents(10, ui.lbClass === "" ? null : ui.lbClass,testId);
+    const picker = publicTestPicker(ui.lbClass,"lbExam","leaderboardTest")+
+      `<div class="card"><div class="card-body"><div class="field"><label for="leaderboardGroup">Elective group</label><select class="input" id="leaderboardGroup" data-change="lb-group">${groupOptions(ui.lbGroup,"All groups")}</select></div><p class="card-note">Choose Biology or Computer Science to compare students with the same eligible subjects.</p></div></div>`;
+    const subtitle = `Top 10 students ${ui.lbClass ? "of " + esc(className(ui.lbClass)) : "across the school"} · ${test ? esc(test.name) + " only" : ui.lbClass ? "cumulative marks" : "cumulative percentage"} · missing results count as zero${ui.lbGroup?" · "+groupLabel(ui.lbGroup):""}`;
+    const top = topStudents(10, ui.lbClass === "" ? null : ui.lbClass,testId,ui.lbGroup);
 
     if (!top.length) {
       return `<div class="page-head"><div><h1>🏆 Leaderboard</h1>
@@ -1079,7 +1095,7 @@
             <div class="medal ${medalCls[i]}">${i + 1}</div>
             <div style="flex:1">
               <div class="podium-name">${esc(x.s.name)}</div>
-              <div class="podium-meta">${esc(x.s.roll_no)} · ${esc(className(x.s.class_id))}</div>
+              <div class="podium-meta">${esc(x.s.roll_no)} · ${esc(className(x.s.class_id))} · ${esc(groupLabel(enrollmentGroup(x.s)))}</div>
               <div class="podium-score">${x.st.pct}%</div>
               <div class="podium-grade"><span class="badge ${gradeCls(x.st.grade)}">${x.st.grade}</span>
                 <span style="font-size:12px;color:var(--muted)"> ${fmt(x.st.obt)}/${fmt(x.st.mx)} · ${x.st.taken}/${x.st.tests} tests</span></div>
@@ -1468,6 +1484,7 @@
   /* ---- admin: students ---- */
   function adminStudents() {
     const rows = state.students
+      .filter(s=>!ui.studentGroupFilter||(ui.studentGroupFilter==="unset"?!enrollmentGroup(s):enrollmentGroup(s)===ui.studentGroupFilter))
       .slice()
       .sort((a, b) => String(a.roll_no).localeCompare(String(b.roll_no)))
       .slice(0, 200);
@@ -1489,6 +1506,7 @@
             <input class="input" name="roll_no" required placeholder="GA-911" maxlength="30" value="${ed ? esc(ed.roll_no) : ""}"></div>
           <div class="field"><label>Full name</label>
             <input class="input" name="name" required placeholder="Student name" maxlength="80" value="${ed ? esc(ed.name) : ""}"></div>
+          <div class="field"><label for="studentElectiveGroup">Elective group</label><select class="input" name="elective_group" id="studentElectiveGroup">${groupOptions(enrollmentGroup(ed))}</select></div>
           <button class="btn" type="submit" ${state.classes.length ? "" : "disabled"}>${ed ? "Save Changes" : "Add Student"}</button>
           ${ed ? `<button class="btn btn-ghost" type="button" data-act="cancel-edit">Cancel</button>` : ""}
         </form>
@@ -1497,9 +1515,10 @@
 
     <div class="card">
       <div class="card-head"><h3>All Students</h3>
-        <span class="card-note">${state.students.length} enrolled</span></div>
+        <span class="card-note">${state.students.length} enrolled · ${state.students.filter(s=>!enrollmentGroup(s)).length} unassigned</span></div>
+      <div class="card-body"><div class="field"><label for="studentGroupFilter">Filter by elective group</label><select class="input" id="studentGroupFilter" data-change="student-group"><option value="">All groups</option><option value="biology" ${ui.studentGroupFilter==="biology"?"selected":""}>Biology</option><option value="computer" ${ui.studentGroupFilter==="computer"?"selected":""}>Computer Science</option><option value="unset" ${ui.studentGroupFilter==="unset"?"selected":""}>Unassigned</option></select></div></div>
       <div class="table-wrap"><table class="table">
-        <thead><tr><th>Roll No</th><th>Name</th><th>Class</th>
+        <thead><tr><th>Roll No</th><th>Name</th><th>Class</th><th>Group</th>
           <th class="num">Overall</th><th>Grade</th><th></th></tr></thead>
         <tbody>
           ${rows.map(s => {
@@ -1508,6 +1527,7 @@
               <td class="strong">${esc(s.roll_no)}</td>
               <td>${esc(s.name)}</td>
               <td><span class="badge blue">${esc(className(s.class_id))}</span></td>
+              <td><span class="badge ${enrollmentGroup(s)?"green":"gold"}">${esc(groupLabel(enrollmentGroup(s)))}</span></td>
               <td class="num">${st.pct != null ? `<span class="pct ${pctCls(st.pct)}">${st.pct}%</span>` : "—"}</td>
               <td>${st.grade ? `<span class="badge ${gradeCls(st.grade)}">${st.grade}</span>` : "—"}</td>
               <td style="text-align:right">
@@ -1516,7 +1536,7 @@
                 <button class="btn-link danger" data-act="del-student" data-id="${s.id}"
                   onclick="return confirm('Delete ${esc(s.name)} and all their marks?')">Delete</button>
               </td></tr>`;
-          }).join("") || `<tr><td colspan="6" class="empty">No students yet.</td></tr>`}
+          }).join("") || `<tr><td colspan="7" class="empty">No students match this filter.</td></tr>`}
         </tbody></table></div>
       ${state.students.length > 200 ? `<div class="save-bar"><span class="note">Showing first 200 students. Use search on the Results page for the rest.</span></div>` : ""}
     </div>`;
@@ -1526,6 +1546,9 @@
      change they move to the same subjects of the new class.
      Returns false when the admin cancels. */
   async function saveStudentEdit(st, changes) {
+    if(changes.elective_group!==enrollmentGroup(st)&&historicalKinds(st).some(k=>k!==changes.elective_group)){
+      if(!confirm("Change this student’s elective group? Existing marks in the other elective will be preserved but excluded from current totals."))return false;
+    }
     const drop = [];
     const moves = [];
     if (changes.class_id !== st.class_id) {
@@ -1676,13 +1699,21 @@
         data-sid="${s.id}" data-subj="${subjId ?? ""}" value="${value}">`;
 
     const cellHTML = (s, slot) => {
+      const assigned=enrollmentGroup(s),elective=slot.subjects.some(electiveKind);
+      if(elective&&assigned){
+        const sj=slot.subjects.find(x=>!electiveKind(x)||electiveKind(x)===assigned);
+        if(!sj)return '<span class="card-note">Not applicable</span>';
+        return `<div class="card-note">${esc(sj.name)}</div>`+markInput(s,sj.id,markOf(s,sj),sj.name);
+      }
       if (slot.subjects.length === 1) {
         const sj = slot.subjects[0];
+        if(elective&&historicalKinds(s).length>1)return '<span class="card-note">Assign group in Students</span>';
         return markInput(s, sj.id, markOf(s, sj), sj.name);
       }
       const chosen = studentElective(s.id, slot.subjects, exam.id);
       const chosenSubj = slot.subjects.find(sj => sj.id === chosen);
       const both = slot.subjects.every(sj => markOf(s, sj) !== "");
+      if(historicalKinds(s).length>1)return `<span class="card-note">Assign group in Students; historical marks retained</span>`;
       return `<div class="elective-cell">
           <select class="elective-select" aria-label="${esc(slot.name)} for ${esc(s.name)}">
             ${chosenSubj ? "" : `<option value="">Choose…</option>`}
@@ -1692,7 +1723,7 @@
           ${markInput(s, chosen, chosenSubj ? markOf(s, chosenSubj) : "", slot.name)}
         </div>
         ${both ? `<div class="elective-note">Has both: ${slot.subjects.map(sj =>
-          esc(sj.name) + " " + markOf(s, sj)).join(", ")}.<br>Only the selected one is kept on save.</div>` : ""}`;
+          esc(sj.name) + " " + markOf(s, sj)).join(", ")}.<br>Existing history is retained.</div>` : ""}`;
     };
 
     const maxRow = () => `<tr class="max-row">
@@ -1720,7 +1751,7 @@
               ${state.subjectMaxReady ? maxRow() : ""}
               ${studs.map(s => `<tr data-row>
                 <td class="strong" style="white-space:nowrap">${esc(s.roll_no)}</td>
-                <td style="white-space:nowrap">${esc(s.name)}</td>
+                <td style="white-space:nowrap">${esc(s.name)}<div class="card-note">${esc(groupLabel(enrollmentGroup(s)))}</div></td>
                 ${slots.map(slot => `<td class="center">${cellHTML(s, slot)}</td>`).join("")}
                 <td class="row-total" data-total>—</td>
                 <td class="row-total" data-pct style="color:var(--muted)">—</td>
@@ -1729,7 +1760,7 @@
           </table>
         </div>
         <div class="save-bar">
-          <span class="note">Published subject tests count for every eligible student; blank marks count as zero in results.${state.subjectMaxReady ? "" :
+          <span class="note">Published subject tests count only for eligible students; blank marks count as zero. Other-group historical scores are preserved but not counted.${state.subjectMaxReady ? "" :
             " To set different max marks per subject, first run the script in SETUP.md, section 5, in Supabase."}</span>
           <button class="btn gold" type="submit">Save All Marks</button>
         </div>
@@ -1744,6 +1775,7 @@
         <div class="field"><label>Student name</label><input class="input" name="name" required placeholder="Existing or new student"></div>
         <div class="field"><label>Roll number (if known)</label><input class="input" name="roll_no" placeholder="Optional"></div>
         <div class="field"><label>Subject</label><select class="input" name="subject_id">${examSubjects(exam,cid).map(sj => `<option value="${sj.id}">${esc(sj.name)} (out of ${fmt(maxOf(exam,sj.id))})</option>`).join("")}</select></div>
+        <div class="field"><label>Group (new / unassigned student)</label><select class="input" name="elective_group">${groupOptions(null,"Auto from elective subject")}</select></div>
         <div class="field"><label>Obtained marks</label><input class="input" name="obtained" type="number" min="0" step="0.5" required></div>
         <button class="btn gold" type="submit">Save result</button>
       </form></div></div>`;
@@ -1855,6 +1887,7 @@
       if (!inp.dataset.subj) { noGroup.push(inp); return; }
       const v = Number(raw);
       const subjId = Number(inp.dataset.subj);
+      if(!groupAllowed(stuMap().get(Number(inp.dataset.sid)),subjMap().get(subjId))){errors.push("Wrong elective group");return;}
       const max = maxes.get(subjId) ?? maxOf(exam, subjId);
       if (isNaN(v) || v < 0 || v > max) {
         errors.push(`${subjMap().get(subjId).name} ${raw} (max ${fmt(max)})`);
@@ -1884,10 +1917,11 @@
     }
 
     const studentIds = classStudents(cid).map(s => s.id);
+    const editableCells=new Set($$(".mark-input",form).filter(inp=>inp.dataset.subj).map(inp=>inp.dataset.sid+"|"+inp.dataset.subj));
     try {
       if (setMax.length) await DB.upsert("exam_subject_max", setMax, "exam_id,subject_id");
       if (clearMax.length) await DB.removeWhere("exam_subject_max", { exam_id: examId, subject_id: clearMax });
-      await DB.replaceMarks(examId, studentIds, rows);
+      await DB.replaceMarks(examId, studentIds, rows,editableCells);
       await loadAll();
       toast(`Saved ${rows.length} marks for ${exam.name}`, "success");
       route();
@@ -1934,7 +1968,7 @@
           <div class="dz-note">
             ${mode === "marks"
               ? "Columns: <strong>Roll No (optional), Name, subject column(s)</strong> or a generic Marks / Obtained Marks column with the subject chosen above. Unique names can match enrolled students; new students are added."
-              : "Columns: <strong>Roll No, Name</strong>. One row per student. Existing rolls are updated."}
+              : "Columns: <strong>Roll No, Name, Group (optional: Biology or Computer Science)</strong>. One row per student. Existing rolls are updated."}
             &nbsp;·&nbsp; .xlsx, .xls or .csv
           </div>
         </div>
@@ -1962,13 +1996,13 @@
         ${p.errors.length ? `<div class="preview-note err">Correct these issues in the file and upload it again before importing.<br>${p.errors.slice(0, 6).map(esc).join("<br>")}${p.errors.length > 6 ? `<br>…and ${p.errors.length - 6} more` : ""}</div>` : ""}
       </div>
       <div class="table-wrap"><table class="table">
-        <thead><tr><th>Roll No</th><th>Name</th>
+        <thead><tr><th>Roll No</th><th>Name</th><th>Group</th>
           ${p.subjectNames.map(n => `<th class="num">${esc(n)}</th>`).join("")}
           <th>Status</th></tr></thead>
         <tbody>
           ${sample.map(r => `<tr>
             <td class="strong">${esc(r.roll)}</td>
-            <td>${esc(r.name || "—")}</td>
+            <td>${esc(r.name || "—")}</td><td>${esc(groupLabel(r.elective_group))}</td>
             ${p.subjectNames.map((n, i) => {
               const sid = p.subjectIds[i];
               const v = r.cells[sid];
@@ -2115,6 +2149,7 @@
     const header = rows[0].map(h => norm(h));
     let rollIdx = header.findIndex(h => ROLL_HEADERS.includes(h));
     if (rollIdx === -1) rollIdx = header.findIndex(h => h.includes("roll"));
+    const groupIdx=header.findIndex(h=>["group","elective","elective group","subject group","stream"].includes(h));
     let nameIdx = header.findIndex(h => NAME_HEADERS.includes(h));
     if (nameIdx === -1) nameIdx = header.findIndex(h => h.includes("name"));
 
@@ -2126,7 +2161,7 @@
     const subjectIds = [], subjectNames = [], colToSubj = [];
     const unknownCols = [], duplicateCols = [];
     header.forEach((h, i) => {
-      if (i === rollIdx || i === nameIdx || !h) return;
+      if (i === rollIdx || i === nameIdx || i===groupIdx || !h) return;
       const generic = /^(?:marks|obtained marks|marks obtained|obtained|score|mcqs? marks|marks scored|total marks obtained)(?:\s*\(?\s*(?:out of |\/)?\d+(?:[. ]\d+)?\)?)?$/.test(h);
       const match = subjects.find(sj => norm(sj.name) === h) ||
         (generic && (subjects.find(sj => sj.id === Number(($("#impSubject") || {}).value)) || (exam?.subject_id && subjects[0])));
@@ -2179,6 +2214,12 @@
       }
       const isNew = !st;
       if (isNew) newStudents++;
+      const stored=enrollmentGroup(st);
+      const rawGroup=groupIdx<0?"":String(r[groupIdx]??"").trim();
+      const requested=rawGroup?electiveKind({name:rawGroup}):null;
+      if(rawGroup&&!requested&&!/^unassigned$/i.test(rawGroup)){errors.push(`Row ${ri+2}: Group must be Biology or Computer Science.`);skipped++;}
+      if(stored&&requested&&stored!==requested){errors.push(`Row ${ri+2}: Existing group is ${groupLabel(stored)}. Change it explicitly in Students first.`);skipped++;}
+      let group=stored||requested;
 
       const cells = {};
       if (kind === "marks" && !issue) {
@@ -2195,22 +2236,16 @@
           cells[subjId] = v; validCells++;
         });
 
-        // Biology / Computer: never leave a student with both in one exam
-        const given = pair ? pair.filter(sj => cells[sj.id] !== undefined) : [];
-        const other = given.length === 1 ? pair.find(sj => sj !== given[0]) : null;
-        const clash = other && st && state.marks.some(m =>
-          m.student_id === st.id && m.exam_id === exam.id && m.subject_id === other.id);
-        if (given.length === 2 || clash) {
-          errors.push(clash
-            ? `Row ${ri + 2}: ${given[0].name} skipped, ${st.name} already has a ${other.name} mark in this exam (change it in Marks Entry)`
-            : `Row ${ri + 2}: has both ${pair[0].name} and ${pair[1].name}, both skipped (keep only the student's own subject)`);
-          given.forEach(sj => { delete cells[sj.id]; validCells--; skipped++; });
-        }
+        const given=[...new Set(Object.keys(cells).map(id=>electiveKind(subjMap().get(Number(id)))).filter(Boolean))];
+        if(given.length>1||given[0]&&group&&given[0]!==group||(!group&&st&&given.length&&historicalKinds(st).length>1)){
+          errors.push(`Row ${ri+2}: Biology / Computer marks conflict with this student's elective group. Assign or correct the group in Students first.`);skipped++;
+        }else if(given.length===1)group=group||given[0];
+
       }
 
       if (roll && !isNew && !name && kind === "roster") issue = "no name";
 
-      out.push({ roll: roll || "—", name, isNew, issue, cells });
+      out.push({ roll: roll || "—", name, isNew, issue, cells,elective_group:group||null });
     });
 
     if (!out.length) return { kind: "error", message: errors.length ? errors.join("; ") : "No student rows found in the file." };
@@ -2233,9 +2268,9 @@
       // 1) create / update students
       // for marks import, only rows flagged new get created (they need a name)
       const toUpsert = p.importKind === "roster"
-        ? p.rows.filter(r => r.roll !== "—").map(r => ({ class_id: p.classId, roll_no: r.roll, name: r.name || r.roll }))
+        ? p.rows.filter(r => r.roll !== "—").map(r => ({ class_id: p.classId, roll_no: r.roll, name: r.name || r.roll,elective_group:r.elective_group }))
         : p.rows.filter(r => r.isNew && r.roll !== "—" && r.name)
-            .map(r => ({ class_id: p.classId, roll_no: r.roll, name: r.name }));
+            .map(r => ({ class_id: p.classId, roll_no: r.roll, name: r.name,elective_group:r.elective_group }));
 
       if (toUpsert.length) {
         if (p.importKind === "roster") await DB.upsert("students", toUpsert, "class_id,roll_no");
@@ -2243,6 +2278,13 @@
         await loadAll();
       }
 
+      // An explicit group column may assign an existing, unassigned student.
+      if(p.importKind==="marks"){
+        for(const row of p.rows.filter(r=>!r.isNew&&r.elective_group)){
+          const st=classStudents(p.classId).find(s=>nameKey(s.roll_no)===nameKey(row.roll));
+          if(st&&!enrollmentGroup(st))await DB.update("students",{id:st.id},{elective_group:row.elective_group});
+        }
+      }
       // 2) import marks
       let markCount = 0;
       if (p.importKind === "marks") {
@@ -2283,8 +2325,8 @@
 
     if (ui.importMode === "roster") {
       downloadCSV(`roster_${cls.name.replace(/\s+/g, "_")}.csv`, [
-        ["Roll No", "Name"],
-        ...classStudents(cid).map(s => [s.roll_no, s.name])
+        ["Roll No", "Name","Group"],
+        ...classStudents(cid).map(s => [s.roll_no, s.name,groupLabel(enrollmentGroup(s))])
       ]);
       return;
     }
@@ -2298,12 +2340,12 @@
     });
 
     downloadCSV(`marks_${cls.name.replace(/\s+/g, "_")}_${exam.name.replace(/\s+/g, "_")}.csv`, [
-      ["Roll No", "Name", ...subjects.map(s => s.name)],
+      ["Roll No", "Name", "Group", ...subjects.map(s => s.name)],
       ...classStudents(cid).map(s => [
-        s.roll_no, s.name,
+        s.roll_no, s.name,groupLabel(enrollmentGroup(s)),
         ...subjects.map(sub => {
           const v = existing.get(s.id + "|" + sub.id);
-          return v === undefined ? "" : fmt(v);
+          return !groupAllowed(s,sub)||v === undefined ? "" : fmt(v);
         })
       ])
     ]);
@@ -2501,11 +2543,11 @@
         }
         if (editId) {
           const st = state.students.find(s => s.id === editId);
-          if (!await saveStudentEdit(st, { class_id: cid, roll_no: roll, name })) return;
+          if (!await saveStudentEdit(st, { class_id: cid, roll_no: roll, name,elective_group:form.elements.elective_group.value||null })) return;
           ui.editStudent = null;
           toast(`${name} updated`, "success");
         } else {
-          await DB.insert("students", { class_id: cid, roll_no: roll, name });
+          await DB.insert("students", { class_id: cid, roll_no: roll, name,elective_group:form.elements.elective_group.value||null });
           toast(`${name} added`, "success");
         }
       } else if (form.id === "examForm") {
@@ -2557,12 +2599,16 @@
         if (form.elements.obtained.value.trim() === "" || !Number.isFinite(v) || v < 0 || v > maxOf(exam,sj.id)) throw new Error("Marks must be between 0 and " + maxOf(exam,sj.id));
         const resolved = resolveStudent(cid,form.elements.roll_no.value.trim(),form.elements.name.value.trim());
         let st = resolved.student;
-        const pair = electivePair(cid);
-        if (st && pair && pair.includes(sj) && state.marks.some(m => m.exam_id === exam.id && m.student_id === st.id && pair.some(other => other.id !== sj.id && other.id === m.subject_id))) throw new Error("The student already has the other elective in this test.");
+        const requested=form.elements.elective_group.value||null,kind=electiveKind(sj);
+        const existingGroup=enrollmentGroup(st);
+        if(existingGroup&&requested&&existingGroup!==requested)throw Error("Change the student's group in Students first.");
+        const group=existingGroup||requested||kind;
+        if(kind&&group!==kind)throw Error("This student is enrolled in the other elective group.");
+        if(st&&!existingGroup&&kind&&historicalKinds(st).length>1&&!requested)throw Error("Review this student's group in Students first.");
         if (!st) {
-          const created = await DB.insert("students",{class_id:cid,roll_no:resolved.roll,name:resolved.name});
+          const created = await DB.insert("students",{class_id:cid,roll_no:resolved.roll,name:resolved.name,elective_group:group});
           st = created[0];
-        }
+        }else if(!existingGroup&&group)await DB.update("students",{id:st.id},{elective_group:group});
         await DB.upsert("marks",{student_id:st.id,exam_id:exam.id,subject_id:sj.id,obtained:v},"student_id,exam_id,subject_id");
         toast("Result saved for " + st.name,"success");
       } else if (form.id === "marksForm") {
@@ -2607,6 +2653,8 @@
         if (state.answerKeyEditor) {ui.analyticsClass=Number(el.value);ui.analyticsExam="";}
         route(); return;
       }
+      if(el.dataset.change==="lb-group"){ui.lbGroup=el.value;route();return;}
+      if(el.dataset.change==="student-group"&&state.answerKeyEditor){ui.studentGroupFilter=el.value;route();return;}
       if (el.dataset.change === "entry-exam") ui.entryExam = Number(el.value);
       if (el.dataset.change === "entry-class") ui.entryClass = Number(el.value);
       route();
