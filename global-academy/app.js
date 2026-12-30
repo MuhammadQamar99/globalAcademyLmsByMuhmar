@@ -71,6 +71,7 @@
       state.answerKeys=await DB.list("test_answer_keys");
       if(Auth.isSignedIn())state.answerKeyEditor=(await DB.list("test_answer_key_editors")).length>0;
     }catch(e){state.answerKeys=[];state.answerKeyEditor=false;state.answerKeyError=e.message||"Answer-key setup unavailable.";}
+    await Notes.load(state);
     state.ready = true;
   }
 
@@ -554,6 +555,7 @@
         <p>Every mark, every subject, every class — in one place.
            Search any student's result, compare class performance and track the school leaderboard.</p>
         <span class="hero-chip">Sponsored by Muhmar Academy</span>
+        <div style="margin-top:14px"><a class="btn gold" href="#/notes">📚 Browse notes &amp; MCQs</a></div>
       </div>
     </div>
 
@@ -1358,7 +1360,8 @@
       ["marks", "Marks Entry"],
       ["import", "Excel Import"],
       ["analytics", "📊 Analytics"],
-      ["keys", "📘 Answer Keys"]
+      ["keys", "📘 Answer Keys"],
+      ["notes", "📚 Notes & MCQs"]
     ];
     let body = "";
     if (ui.adminTab === "org") body = adminOrg();
@@ -1367,6 +1370,7 @@
     else if (ui.adminTab === "marks") body = adminMarks();
     else if (ui.adminTab === "analytics") body = adminAnalytics();
     else if (ui.adminTab === "keys") body = adminAnswerKeys();
+    else if (ui.adminTab === "notes") body = Notes.adminPage();
     else body = adminImport();
 
     return `
@@ -2306,6 +2310,8 @@
       view.innerHTML = pageLeaderboard();
     } else if (page === "answers") {
       view.innerHTML=pageAnswerKeys();
+    } else if (page === "notes") {
+      view.innerHTML=Notes.publicPage();
     } else if (page === "admin") {
       if (!Auth.isSignedIn()) {
         view.innerHTML = loginPage();
@@ -2406,7 +2412,7 @@
     if (act === "pick-class") { ui.adminTab = "org"; route(); return; }
     if (act === "signout") {
       await Auth.signOut();
-      ui.keyDraft=null; state.answerKeys=state.answerKeys.filter(k=>k.published); state.answerKeyEditor=false;
+      ui.keyDraft=null; state.answerKeys=state.answerKeys.filter(k=>k.published); state.answerKeyEditor=false; Notes.signOut();
       state.parentContacts = [];
       toast("Signed out", "success");
       route();

@@ -143,7 +143,7 @@ const DB = (() => {
   function loadDemo() {
     try {
       const raw = localStorage.getItem(LS_KEY);
-      if (raw) return Object.assign({ exam_subject_max: [], test_answer_keys: [], answerFiles: {} }, JSON.parse(raw));
+      if (raw) return Object.assign({ exam_subject_max: [], test_answer_keys: [], answerFiles: {}, study_notes: [], noteFiles: {} }, JSON.parse(raw));
     } catch (e) { /* ignore */ }
     const db = seedDemo();
     saveDemo(db);
@@ -173,6 +173,7 @@ const DB = (() => {
     demoDB = loadDemo();
     demoDB.test_answer_keys ||= [];
     demoDB.answerFiles ||= {};
+    demoDB.study_notes ||= []; demoDB.noteFiles ||= {};
     return { mode, cloudBroken };
   }
 
@@ -194,7 +195,7 @@ const DB = (() => {
     }
     let rows=demoDB[table] || [];
     if(table==="test_answer_key_editors") return Auth.isSignedIn() ? [{user_id:"demo"}] : [];
-    if(table==="test_answer_keys" && !Auth.isSignedIn()) rows=rows.filter(r=>r.published);
+    if((table==="test_answer_keys" || table==="study_notes") && !Auth.isSignedIn()) rows=rows.filter(r=>r.published);
     return rows.map(r => Object.assign({}, r));
   }
 
@@ -375,16 +376,56 @@ const DB = (() => {
     }
   }
 
+  const notesBucket = "study-notes";
+  async function uploadNoteFile(path,file,mime) {
+    if(!Auth.isSignedIn()) throw new Error("Admin sign-in required.");
+    if(mode==="cloud"){
+      const res=await fetch(URL_.replace(/\/$/,"")+"/storage/v1/object/"+notesBucket+"/"+objectPath(path),{
+        method:"POST",headers:await headers({"Content-Type":mime,"x-upsert":"false","cache-control":"no-store"}),body:file
+      });
+      if(!res.ok)throw new Error("File upload failed: "+res.status+" "+(await res.text()).slice(0,160));
+    } else {
+      if(file.size>1024*1024)throw new Error("Demo files are limited to 1 MB.");
+      const bytes=new Uint8Array(await file.arrayBuffer());let str="";
+      for(let i=0;i<bytes.length;i+=8192)str+=String.fromCharCode(...bytes.subarray(i,i+8192));
+      demoDB.noteFiles[path]={mime,data:btoa(str)};
+      try{localStorage.setItem(LS_KEY,JSON.stringify(demoDB));}
+      catch(e){delete demoDB.noteFiles[path];throw new Error("Demo storage is full.");}
+    }
+    return path;
+  }
+  async function downloadNoteFile(path) {
+    if(mode==="cloud"){
+      const res=await fetch(URL_.replace(/\/$/,"")+"/storage/v1/object/authenticated/"+notesBucket+"/"+objectPath(path),{headers:await headers(),cache:"no-store"});
+      if(!res.ok)throw new Error("This resource is unavailable or not published.");
+      return res.blob();
+    }
+    const file=demoDB.noteFiles[path];
+    if(!file||(!Auth.isSignedIn()&&!demoDB.study_notes.some(n=>n.published&&n.file_path===path)))throw new Error("This resource is unavailable or not published.");
+    return new Blob([Uint8Array.from(atob(file.data),c=>c.charCodeAt(0))],{type:file.mime});
+  }
+  async function removeUnlinkedNoteFile(path) {
+    if(!path||!Auth.isSignedIn())return;
+    if(mode==="cloud"){
+      const res=await fetch(URL_.replace(/\/$/,"")+"/storage/v1/object/"+notesBucket,{method:"DELETE",headers:await headers(),body:JSON.stringify({prefixes:[path]})});
+      if(!res.ok)throw new Error("Unused file cleanup failed.");
+    } else if(!demoDB.study_notes.some(n=>n.file_path===path)){
+      delete demoDB.noteFiles[path];saveDemo(demoDB);
+    }
+  }
+
   async function resetDemo() {
     localStorage.removeItem(LS_KEY);
     demoDB = loadDemo();
     demoDB.test_answer_keys ||= [];
     demoDB.answerFiles ||= {};
+    demoDB.study_notes ||= []; demoDB.noteFiles ||= {};
   }
 
   return {
     init, list, insert, upsert, update, removeWhere, removeById, replaceMarks, resetDemo,
     uploadAnswerFile, downloadAnswerFile, removeUnlinkedAnswerFile,
+    uploadNoteFile, downloadNoteFile, removeUnlinkedNoteFile,
     get mode() { return mode; },
     get cloudBroken() { return cloudBroken; },
     configured: CLOUD_OK

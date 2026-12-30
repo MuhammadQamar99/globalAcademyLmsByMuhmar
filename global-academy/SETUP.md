@@ -338,3 +338,15 @@ references in `index.html` to your filename).
   can add or change data, even if someone bypasses the login screen and calls the
   API directly.
 - Data lives in Supabase — clearing your browser cache never loses results.
+
+## 11. Study notes and MCQ practice library
+
+Apply `migrations/study-notes.sql` once in the linked Supabase project before publishing the new frontend. The migration creates a separate resource table and private storage bucket; it does not modify results or existing answer keys. Existing authorized answer-key editors can manage notes. Other signed-in users and unauthenticated visitors cannot write study resources. Only published rows and their linked files are readable by students.
+
+- **Admin → Notes & MCQs:** choose class, subject, chapter/unit and resource type. Select up to 10 files at once (20 MB per file). PDF, DOCX, XLSX, PPTX, CSV, JPG and PNG are accepted.
+- Save unpublished drafts, or upload and publish. Edit metadata, publish/unpublish, and remove individual resources. For a replacement file, upload the new version before deleting the old one.
+- **Notes** in the main navigation: students can filter by class, subject, chapter and resource type or search by title; PDF and images can be viewed, and all accepted files can be downloaded.
+- Subjects belong to their class; a subject with linked materials cannot be deleted until its resources are removed. Do not upload personal student records into the public study library.
+- Local demo mode uses browser storage and has a 1 MB/file limit; it does not upload to the live project.
+
+Regression tests: `tests/study-notes.cjs` (jsdom), `tests/study-notes-rls.cjs` (PGlite), and `tests/study-notes-browser.cjs` (Playwright with Chromium) use isolated demo or fictional fixtures.
