@@ -30,6 +30,7 @@
   /* ---------------- state ---------------- */
   const state = { classes: [], subjects: [], students: [], exams: [], marks: [], subjectMax: new Map(), subjectMaxReady: true, examClassReady: true, parentContacts: [], parentContactError: "", ready: false };
   state.answerKeys=[]; state.answerKeyEditor=false; state.answerKeyError="";
+  state.portalSnapshot=null; state.familyProfile=null; state.familyProfiles=[]; state.familyStudents=[]; state.familyError="";
   state.staffRole="visitor"; state.teacherProfile=null; state.teacherProfiles=[]; state.teacherAssignments=[]; state.staffError="";
   const ui = {
     search: "", studentId: null, classFilter: "", lbClass: "", lbGroup:"",
@@ -43,8 +44,8 @@
 
   async function loadAll() {
     const [classes, subjects, students, exams, marks, subjectMax] = await Promise.all([
-      DB.list("classes"), DB.list("subjects"), DB.list("students"),
-      DB.list("exams"), DB.list("marks"),
+      DB.list("classes"), DB.list("subjects"), (Auth.isSignedIn()||DB.mode==="demo")?DB.list("students"):Promise.resolve([]),
+      DB.list("exams"), (Auth.isSignedIn()||DB.mode==="demo")?DB.list("marks"):Promise.resolve([]),
       // Optional table: without it every subject uses the exam's max marks.
       // Any other failure must not pass silently, or percentages would be wrong.
       DB.list("exam_subject_max").catch(e => {
@@ -62,6 +63,7 @@
     state.subjectMaxReady = subjectMax !== null;
     state.subjectMax = new Map((subjectMax || []).map(x => [x.exam_id + "|" + x.subject_id, Number(x.max_marks)]));
     state.parentContacts=[]; state.parentContactError="";
+    state.portalSnapshot=null;state.familyProfile=null;state.familyProfiles=[];state.familyStudents=[];state.familyError="";
     state.answerKeys=[]; state.answerKeyEditor=false; state.answerKeyError="";
     state.staffRole="visitor"; state.teacherProfile=null; state.teacherProfiles=[]; state.teacherAssignments=[]; state.teacherRoster=[];state.teacherRosterError=""; state.staffError="";
     try {
@@ -76,6 +78,14 @@
           state.teacherProfiles=profiles;state.teacherAssignments=assignments;
           if(!state.answerKeyEditor){state.teacherProfile=profiles[0]||null;state.staffRole=state.teacherProfile?.active?"teacher":"blocked";}
         }catch(e){state.staffError=e.message||"Staff setup unavailable.";}
+        try {
+          const [families,links]=await Promise.all([DB.list("family_profiles"),DB.list("family_students")]);
+          state.familyProfiles=families;state.familyStudents=links;
+          if(state.staffRole==="blocked"&&families.length===1){
+            state.familyProfile=families[0];
+            if(state.familyProfile.active)state.staffRole="family";
+          }
+        }catch(e){state.familyError="Family access could not be verified.";}
         if(state.staffRole==="teacher"){try{state.teacherRoster=await DB.teacherRoster();}catch(e){state.teacherRosterError=e.message||"Assigned roster unavailable.";}}
       }
       if(state.answerKeyEditor&&DB.mode==="cloud"){
@@ -83,7 +93,12 @@
         catch(e){state.parentContactError=e.message||"Parent contacts could not be loaded.";}
       }
     }
+    if(DB.mode==="cloud"&&!state.answerKeyEditor){
+      state.portalSnapshot=await DB.portalSnapshot();
+      if(state.staffRole!=="family"&&state.staffRole!=="teacher"){state.students=[];state.marks=[];}
+    }
     await Notes.load(state);
+    Family.connect(state,toast,refresh,route);
     Staff.connect(state,toast,refresh,route);
     state.ready = true;
   }
@@ -94,12 +109,17 @@
     if (rankedMarks && rankedMarks.source === state.marks && rankedMarks.students === state.students) return rankedMarks;
     const byStudent = new Map(), byExamClass = new Map(), byCell = new Map();
     const students = new Map(state.students.map(s => [s.id,s]));
+    if(state.portalSnapshot)for(const row of state.portalSnapshot.published||[]){
+      const key=row.exam_id+"|"+row.class_id;
+      if(!byExamClass.has(key))byExamClass.set(key,new Set());
+      byExamClass.get(key).add(row.subject_id);
+    }
     const subjects = new Map(state.subjects.map(s => [s.id,s]));
     for (const mark of state.marks) {
       const st = students.get(mark.student_id); if (!st) continue;
       const key = mark.exam_id + "|" + st.class_id;
       const kind=electiveKind(subjects.get(mark.subject_id));
-      if(!Object.hasOwn(st,"elective_group")||!kind||st.elective_group===kind){
+      if(!state.portalSnapshot&&(!Object.hasOwn(st,"elective_group")||!kind||st.elective_group===kind)){
         if (!byExamClass.has(key)) byExamClass.set(key,new Set());
         byExamClass.get(key).add(mark.subject_id);
       }
@@ -285,7 +305,7 @@
   function compareRank(a, b, sameClass) {
     return (sameClass ? b.st.obt - a.st.obt : 0) ||
       b.st.obt / b.st.mx - a.st.obt / a.st.mx ||
-      b.st.obt - a.st.obt || a.s.name.localeCompare(b.s.name) || a.s.id - b.s.id;
+      b.st.obt - a.st.obt || (a.s.name.toLowerCase()<b.s.name.toLowerCase()?-1:a.s.name.toLowerCase()>b.s.name.toLowerCase()?1:0) || (a.s.name<b.s.name?-1:a.s.name>b.s.name?1:0) || a.s.id - b.s.id;
   }
 
   function classRanking(cid, examId = null) {
@@ -294,6 +314,18 @@
       .filter(x => x.st.pct != null)
       .sort((a, b) => compareRank(a,b,true));
   }
+
+  function studentPosition(s,examId=null,weekly=false,rankList=null) {
+    if(DB.mode==="cloud"&&!state.answerKeyEditor){
+      const v=state.portalSnapshot?.own_ranks?.[s.id+"|"+(weekly?-1:(examId??0))];
+      return {rank:Number(v?.rank||0),count:Number(v?.count||0)};
+    }
+    const list=rankList||classRanking(s.class_id,examId);
+    return {rank:list.findIndex(x=>x.s.id===s.id)+1,count:list.length};
+  }
+  const canViewStudent = sid => (state.answerKeyEditor||DB.mode==="demo"||
+    (state.staffRole==="family"&&state.familyProfile?.active&&state.familyStudents.some(l=>Number(l.student_id)===sid)))
+    && state.students.some(s=>s.id===sid);
 
   /* ================= PERFORMANCE INSIGHTS =================
      Derived from existing published marks; no new database tables or external
@@ -371,8 +403,9 @@
     const rows=sr ? ordered.map(ex=>{
       const data=sr.tests.get(ex.id);
       if(!data) return null;
-      const rank=classRanking(student.class_id,ex.id);
-      return {ex,data,pct:cumulativePct(data),avg:cumulativePct(scope.byExam.get(ex.id)),rank:rank.findIndex(x=>x.s.id===student.id)+1,rankTotal:rank.length};
+      const position=studentPosition(student,ex.id);
+      const avg=state.staffRole==="family"?null:cumulativePct(scope.byExam.get(ex.id));
+      return {ex,data,pct:cumulativePct(data),avg,rank:position.rank,rankTotal:position.count};
     }).filter(Boolean) : [];
     if (!rows.length) return `<section class="card" id="studentProgress"><div class="card-head"><h3>📈 Student progress</h3><span class="card-note">${test ? esc(test.name) : "All published tests"}</span></div><div class="empty">Progress charts will appear when this student's applicable test results are published.</div></section>`;
     const latest=rows[rows.length-1];
@@ -394,11 +427,11 @@
           ${insightMetric("Latest test rank",latest.rank ? "#"+latest.rank+" / "+latest.rankTotal : "—",rankDelta==null ? "Class position for latest applicable test" : rankDelta===0 ? "No position change in last two complete tests" : rankDelta>0 ? `Up ${rankDelta} place${rankDelta===1?"":"s"} (complete tests)` : `Down ${-rankDelta} place${rankDelta===-1?"":"s"} (complete tests)`,rankDelta!=null&&rankDelta>0?"positive":"navy")}
           ${insightMetric("Results recorded",sr.recorded+" / "+sr.expected,"Subject-test results · missing ≠ confirmed absence",remainingMarks(sr)?"review":"positive")}
         </div>
-        <div class="insight-heading"><h4>Test-by-test performance</h4><span class="card-note">Bars = test score · gold marker = class average</span></div>
+        <div class="insight-heading"><h4>Test-by-test performance</h4><span class="card-note">${state.staffRole==="family"?"Bars = your child’s test score":"Bars = test score · gold marker = class average"}</span></div>
         <div class="insight-list" id="progressTimeline">
         ${rows.map(row=>`<button type="button" class="insight-test-row" data-act="progress-test" data-id="${row.ex.id}" aria-label="${esc(row.ex.name)}: ${fmt(row.data.obt)} out of ${fmt(row.data.mx)}, class rank ${row.rank||"unavailable"}. View test">
           <span class="insight-row-label"><strong>${esc(row.ex.name)}</strong><small>${esc(row.ex.exam_date || "Date not set")} · ${row.data.recorded===0 ? "Not recorded" : row.data.recorded<row.data.expected ? "Some marks not recorded" : "Recorded"}</small></span>
-          <span class="insight-bar-wrap">${metricBar(row.pct,row.avg,!row.data.recorded)}<small>Class avg: ${pctText(row.avg)}</small></span>
+          <span class="insight-bar-wrap">${metricBar(row.pct,row.avg,!row.data.recorded)}${state.staffRole==="family"?"":`<small>Class avg: ${pctText(row.avg)}</small>`}</span>
           <span class="insight-row-score"><strong>${pctText(row.pct)}</strong><small>${fmt(row.data.obt)}/${fmt(row.data.mx)} · rank ${row.rank||"—"}/${row.rankTotal}</small></span>
         </button>`).join("")}
         </div>
@@ -518,6 +551,11 @@
   }
 
   function topStudents(n, classId, examId = null, group=null) {
+    if(DB.mode==="cloud"&&!state.answerKeyEditor){
+      const rows=state.portalSnapshot?.boards?.[(classId||0)+"|"+(examId||0)+"|"+(group||"")]||[];
+      return rows.slice(0,n).map(x=>({s:{name:x.name,class_id:Number(x.class_id),elective_group:x.elective_group},
+        st:{obt:Number(x.obt),mx:Number(x.mx),pct:Number(x.pct),grade:gradeOf(Number(x.pct)),taken:Number(x.taken),tests:Number(x.tests)}}));
+    }
     let list = state.students;
     if (classId) list = list.filter(s => s.class_id === classId);
     if(group)list=list.filter(s=>enrollmentGroup(s)===group);
@@ -558,6 +596,12 @@
 
   /* ================= HOME ================= */
   function pageHome() {
+    if(DB.mode==="cloud"&&!state.answerKeyEditor){
+      return `<div class="hero"><div class="hero-text"><h1>Global Academy</h1><p>Welcome to the secure student and parent portal.</p>
+      <div class="family-hero-actions"><a class="btn gold" href="#/results">${state.staffRole==="family"?"My Child’s Results":"Student / Parent Sign In"}</a>
+      <a class="btn btn-ghost" href="#/leaderboard">View leaderboard</a></div></div></div>
+      <div class="card"><div class="card-head"><h3>Private results</h3><span class="badge green">Secure access</span></div><div class="card-body">Individual results and progress reports are available only to the authorized student's family and academy staff. The leaderboard remains visible; other students' detailed marks and roll numbers are not publicly available.</div></div>`+pageLeaderboard();
+    }
     const s = schoolStats();
     const top3 = topStudents(10);
     const subs = subjectAverages();
@@ -651,6 +695,16 @@
 
   /* ================= RESULTS ================= */
   function pageResults() {
+    if(DB.mode==="cloud"&&!state.answerKeyEditor){
+      if(!Auth.isSignedIn())return loginPage(true);
+      if(state.staffRole!=="family"||!state.familyProfile?.active)return Family.blockedPage();
+      const children=state.students.filter(st=>canViewStudent(st.id));
+      if(!children.length)return Family.blockedPage();
+      if(!children.some(st=>st.id===ui.studentId)){ui.studentId=children[0].id;ui.detailExam="";}
+      const header=`<div class="page-head"><div><h1>My Student Portal</h1><div class="sub">Welcome, ${esc(state.familyProfile.display_name)} · Private family access</div></div><button class="btn btn-ghost btn-sm" data-act="signout">Sign out</button></div>
+        <div class="card"><div class="card-body"><div class="toolbar"><div class="field test-picker-field"><label for="familyChild">Your child</label><select class="input" id="familyChild" data-change="family-child">${children.map(st=>`<option value="${st.id}" ${st.id===ui.studentId?"selected":""}>${esc(st.name+" · "+className(st.class_id))}</option>`).join("")}</select></div><a class="btn btn-ghost" href="#/leaderboard">View leaderboard</a><a class="btn btn-ghost" href="#/notes">Study resources</a></div></div></div>`;
+      return header+studentDetailHTML(ui.studentId);
+    }
     if (ui.studentId) return studentDetailHTML(ui.studentId);
 
     const chips = [`<button class="chip ${ui.classFilter === "" ? "active" : ""}" data-act="rf" data-v="">Whole school</button>`]
@@ -746,7 +800,7 @@
   }
 
   function studentDetailHTML(sid) {
-    const s = state.students.find(x => x.id === sid);
+    const s = canViewStudent(sid)?state.students.find(x => x.id === sid):null;
     if (!s) { ui.studentId = null; return pageResults(); }
     const test = selectedClassExam(s.class_id,"detailExam");
     const testId = test ? test.id : null;
@@ -754,8 +808,7 @@
     const exams = test ? [test] : examsFor(s.class_id);
     const subjects = test ? expectedSubjects(test,s) : studentSubjects(s);
 
-    const rankList = classRanking(s.class_id,testId);
-    const rank = rankList.findIndex(x => x.s.id === s.id) + 1;
+    const {rank,count:rankCount} = studentPosition(s,testId);
     const parentContact = state.parentContacts.find(c => Number(c.student_id) === Number(s.id));
 
     const sheetRows = subjects.map(sj => {
@@ -773,7 +826,7 @@
     });
 
     return `
-    <a class="btn-link" href="#/results" data-act="close-student" style="font-size:13.5px">← Back to results</a>
+    ${state.staffRole==="family"?"":'<a class="btn-link" href="#/results" data-act="close-student" style="font-size:13.5px">← Back to results</a>'}
     ${publicTestPicker(s.class_id,"detailExam","detailTest")}
 
     <div class="card weekly-report-tools">
@@ -807,7 +860,7 @@
           <div class="stat-pill"><div class="k">Total Marks</div>
             <div class="v">${fmt(st.obt)} / ${fmt(st.mx)}</div></div>
           <div class="stat-pill"><div class="k">Class Position</div>
-            <div class="v">${rank ? rank + " / " + rankList.length : "—"}</div></div>
+            <div class="v">${rank ? rank + " / " + rankCount : "—"}</div></div>
           <div class="stat-pill"><div class="k">Tests recorded / total</div>
             <div class="v">${st.taken} / ${st.tests}</div></div>
           <div class="stat-pill"><div class="k">Subjects</div>
@@ -922,10 +975,10 @@
     const rankList = weekly
       ? classStudents(student.class_id).map(s=>({s,st:totalsFor(s.id)})).filter(x=>x.st.pct != null).sort((a,b)=>compareRank(a,b,true))
       : classRanking(student.class_id, test ? test.id : null);
-    const rank = rankList.findIndex(x=>x.s.id === student.id) + 1;
+    const {rank,count:rankCount}=studentPosition(student,test?.id??null,weekly,rankList);
     const scope = weekly ? "Weekly progress · " + start + " to " + day
       : test ? test.name + (test.exam_date ? " · " + test.exam_date : "") : "All tests (cumulative)";
-    return { student, test, weekly, scope, day, groups, rows, st, rank, rankCount:rankList.length };
+    return { student, test, weekly, scope, day, groups, rows, st, rank, rankCount };
   }
 
   function resultReportHTML(d) {
@@ -1019,7 +1072,7 @@
   }
 
   function openResultReport(sid, weekly = false) {
-    const student = stuMap().get(sid);
+    const student = canViewStudent(sid)?stuMap().get(sid):null;
     if (!student) return;
     const report = window.open("", "_blank", "width=940,height=760");
     if (!report) { toast("Allow pop-ups to preview and save the report", "error"); return; }
@@ -1038,6 +1091,7 @@
   function openWeeklyReport(sid) { openResultReport(sid, true); }
 
   function wireResults() {
+    if(DB.mode==="cloud"&&!state.answerKeyEditor)return;
     if (ui.studentId) return;
     const input = $("#searchInput");
     if (input) {
@@ -1074,6 +1128,7 @@
         <div class="card"><div class="empty">${test ? "No results published for this test yet." : "No marks recorded yet."}</div></div>`;
     }
 
+    const publicOnly=DB.mode==="cloud"&&!state.answerKeyEditor;
     const podium = top.slice(0, 3);
     const rest = top.slice(3);
     const medalCls = ["m1", "m2", "m3"];
@@ -1095,7 +1150,7 @@
             <div class="medal ${medalCls[i]}">${i + 1}</div>
             <div style="flex:1">
               <div class="podium-name">${esc(x.s.name)}</div>
-              <div class="podium-meta">${esc(x.s.roll_no)} · ${esc(className(x.s.class_id))} · ${esc(groupLabel(enrollmentGroup(x.s)))}</div>
+              <div class="podium-meta">${publicOnly?"":esc(x.s.roll_no)+" · "}${esc(className(x.s.class_id))} · ${esc(groupLabel(enrollmentGroup(x.s)))}</div>
               <div class="podium-score">${x.st.pct}%</div>
               <div class="podium-grade"><span class="badge ${gradeCls(x.st.grade)}">${x.st.grade}</span>
                 <span style="font-size:12px;color:var(--muted)"> ${fmt(x.st.obt)}/${fmt(x.st.mx)} · ${x.st.taken}/${x.st.tests} tests</span></div>
@@ -1112,10 +1167,10 @@
         <thead><tr><th class="num" style="width:64px">Rank</th><th>Student</th><th>Class</th>
           <th class="num">Scored</th><th class="num">Max</th><th class="num">Tests</th><th class="num">%</th><th>Grade</th></tr></thead>
         <tbody>
-          ${top.map((x, i) => `<tr class="clickable" data-act="open-student" data-id="${x.s.id}" data-exam="${testId ?? ""}">
+          ${top.map((x, i) => `<tr ${publicOnly?"":`class="clickable" data-act="open-student" data-id="${x.s.id}" data-exam="${testId ?? ""}"`}>
             <td class="num rank-pos ${i < 3 ? "top" : ""}">${i + 1}</td>
             <td class="strong">${esc(x.s.name)}
-              <div style="font-size:11.5px;color:var(--muted);font-weight:400">${esc(x.s.roll_no)}</div></td>
+              ${publicOnly?"":`<div style="font-size:11.5px;color:var(--muted);font-weight:400">${esc(x.s.roll_no)}</div>`}</td>
             <td>${esc(className(x.s.class_id))}</td>
             <td class="num">${fmt(x.st.obt)}</td>
             <td class="num">${fmt(x.st.mx)}</td>
@@ -1319,21 +1374,21 @@
   }
 
   /* ================= ADMIN (sign-in gate) ================= */
-  function loginPage() {
+  function loginPage(family=false) {
     return `
     <div class="auth-card card">
       <div class="card-body" style="padding:30px 28px">
         <div class="auth-head">
           <img class="auth-logo" src="assets/logo.jpg" alt=""
                onerror="this.style.visibility='hidden'">
-          <h2>Admin &amp; Teacher Sign In</h2>
-          <div class="sub">Global Academy · Staff Workspace</div>
+          <h2>${family?"Student &amp; Parent Sign In":"Admin &amp; Teacher Sign In"}</h2>
+          <div class="sub">Global Academy · ${family?"Private Student Portal":"Staff Workspace"}</div>
         </div>
         <div id="authError" class="auth-error" hidden></div>
         <form id="loginForm" class="auth-stack">
           <div class="field"><label>Email</label>
             <input class="input" type="email" name="email" required
-                   autocomplete="username" placeholder="admin@globalacademy.edu"></div>
+                   autocomplete="username" placeholder="${family?"Your account email":"admin@globalacademy.edu"}"></div>
           <div class="field"><label>Password</label>
             <input class="input" type="password" name="password" required
                    autocomplete="current-password" placeholder="••••••••"></div>
@@ -1343,7 +1398,7 @@
           ? "⚠️ <strong>Cannot reach Supabase</strong> — check the connection and Supabase project configuration, then reload."
           : Auth.isDemo()
             ? "📁 <strong>Demo mode</strong> — sample data lives only in this browser, so any email &amp; password will work here."
-            : "🔒 Only the administrator controls permissions. Teachers have assigned class and subject access."}</div>
+            : family?"🔒 Ask the academy administrator for your private login. Only your linked child’s results are available.":"🔒 Only the administrator controls permissions. Teachers have assigned class and subject access."}</div>
         <div style="text-align:center;margin-top:14px">
           <a href="#/home">← Back to results</a></div>
       </div>
@@ -1361,8 +1416,11 @@
     }
     try {
       await Auth.signIn(email, pass);
+      ui.studentId=null;ui.detailExam="";
       await loadAll();
-      toast(state.staffRole==="blocked"?"Account has no active academy staff permissions.":"Signed in as " + Auth.email(),state.staffRole==="blocked"?"error":"success");
+      if(state.staffRole==="family")location.hash="#/results";
+      else if(state.staffRole==="admin"||state.staffRole==="teacher")location.hash="#/admin";
+      toast(state.staffRole==="blocked"?"Account has no active academy permissions.":"Signed in as " + Auth.email(),state.staffRole==="blocked"?"error":"success");
       route();
     } catch (e) {
       if (errBox) { errBox.textContent = e.message; errBox.hidden = false; }
@@ -1372,7 +1430,7 @@
   /* Turn an API error into "please sign in again" when it's auth-related */
   function authFail(e) {
     if (/jwt|401|403|authoriz|row-level|PGRST/i.test(String(e && e.message))) {
-      Auth.signOut();
+      clearPrivateState();void Auth.signOut().then(refresh).catch(()=>route());
       toast("Session expired — please sign in again", "error");
       route();
       return true;
@@ -1391,7 +1449,8 @@
       ["analytics", "📊 Analytics"],
       ["keys", "📘 Answer Keys"],
       ["notes", "📚 Notes & MCQs"],
-      ["teachers", "👥 Teacher Accounts"]
+      ["teachers", "👥 Teacher Accounts"],
+      ["families", "🔐 Parent Accounts"]
     ];
     let body = "";
     if (ui.adminTab === "org") body = adminOrg();
@@ -1402,6 +1461,7 @@
     else if (ui.adminTab === "keys") body = adminAnswerKeys();
     else if (ui.adminTab === "notes") body = Notes.adminPage();
     else if (ui.adminTab === "teachers") body = Staff.adminPage();
+    else if (ui.adminTab === "families") body = Family.adminPage();
     else body = adminImport();
 
     return `
@@ -2391,6 +2451,7 @@
 
     const view = $("#view");
     if (!state.ready) return;
+    if(DB.mode==="cloud"&&!Auth.isSignedIn()&&state.staffRole!=="visitor"){clearPrivateState();void refresh().catch(()=>{});}
 
     if (page === "results") {
       view.innerHTML = pageResults();
@@ -2409,14 +2470,22 @@
         wireMarksGrid();
       } else if(state.staffRole==="teacher") {
         view.innerHTML = Staff.teacherPage();
-      } else {view.innerHTML=Staff.blockedPage();}
+      } else if(state.staffRole==="family"){view.innerHTML=Family.blockedPage(true);}
+      else {view.innerHTML=Staff.blockedPage();}
     } else {
       view.innerHTML = pageHome();
-      wireHome();
+      if(DB.mode!=="cloud"||state.answerKeyEditor)wireHome();
     }
     window.scrollTo({ top: 0 });
   }
 
+  function clearPrivateState(){
+    ui.studentId=null;ui.detailExam="";ui.search="";ui.keyDraft=null;ui.preview=null;ui.editStudent=null;
+    state.students=[];state.marks=[];state.parentContacts=[];state.answerKeys=state.answerKeys.filter(k=>k.published);state.answerKeyEditor=false;
+    state.staffRole="visitor";state.teacherProfile=null;state.teacherProfiles=[];state.teacherAssignments=[];state.teacherRoster=[];
+    state.familyProfile=null;state.familyProfiles=[];state.familyStudents=[];state.portalSnapshot=null;
+    Notes.signOut();Staff.reset();Family.reset();
+  }
   async function refresh() {
     await loadAll();
     route();
@@ -2463,7 +2532,7 @@
       route(); return;
     }
     if (act === "open-student") {
-      ev.preventDefault();
+      ev.preventDefault();if(!canViewStudent(id))return;
       ui.studentId = id;
       const student = stuMap().get(id);
       ui.detailExam = student && examsFor(student.class_id).some(ex => ex.id === Number(el.dataset.exam)) ? Number(el.dataset.exam) : "";
@@ -2509,11 +2578,10 @@
     }
     if (act === "pick-class") { ui.adminTab = "org"; route(); return; }
     if (act === "signout") {
+      clearPrivateState();route();
       await Auth.signOut();
-      ui.keyDraft=null; state.answerKeys=state.answerKeys.filter(k=>k.published); state.answerKeyEditor=false; Notes.signOut();
-      state.parentContacts = [];state.staffRole="visitor";state.teacherProfile=null;state.teacherProfiles=[];state.teacherAssignments=[];Staff.reset();
+      try{await refresh();}catch(e){route();}
       toast("Signed out", "success");
-      route();
       return;
     }
 
@@ -2668,6 +2736,9 @@
   });
 
   document.addEventListener("change", async (ev) => {
+    if(ev.target.dataset.change==="family-child"){
+      const id=Number(ev.target.value);if(state.staffRole==="family"&&canViewStudent(id)){ui.studentId=id;ui.detailExam="";route();}return;
+    }
     const el = ev.target.closest("[data-change]");
     if (el) {
       if(el.dataset.change==="answer-public-class"){ui.answerClass=Number(el.value);ui.answerExam="";route();return;}

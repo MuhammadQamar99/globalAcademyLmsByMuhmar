@@ -34,6 +34,7 @@ function mount(role){
     if(name==="parent_contacts"&&!admin)throw Error("teacher UI attempted private contact read");
     return response(data[name]||[]);
    }
+   if(name==="ga_portal_snapshot")return response({published:[],boards:{},own_ranks:{}});
    if(name==="ga_teacher_roster"){
     if(Number(url.searchParams.get("offset"))>0)return response([]);
     if(!teacher||!data.teacher_profiles.find(t=>t.user_id===T).active)return response([]);
@@ -47,7 +48,7 @@ function mount(role){
    if(name==="study_notes"){data.study_notes.push(...payload.map(p=>({...p,id:"note-"+data.study_notes.length})));return response(payload,201);}
    throw Error("Unexpected write "+url.pathname);
  };
- w.eval(['auth.js','db.js','notes.js','staff.js','app.js'].map(read).join('\n'));
+ w.eval(['auth.js','db.js','notes.js','staff.js','family.js','app.js'].map(read).join('\n'));
  const wait=async(fn,desc)=>{for(let i=0;i<100;i++){if(err)throw err;if(fn())return;await new Promise(r=>setTimeout(r,10));}throw Error("Timeout "+desc);};
  const q=sel=>{const el=d.querySelector(sel);assert.ok(el,sel);return el;};
  const click=sel=>q(sel).click(), set=(sel,val)=>q(sel).value=String(val), change=(sel,val)=>{set(sel,val);q(sel).dispatchEvent(new w.Event('change',{bubbles:true}));};

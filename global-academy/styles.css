@@ -802,3 +802,10 @@ code.inline {
 .student-register-table { min-width:580px; }
 @media(max-width:920px){.student-register-filters{grid-template-columns:1fr 1fr}.student-search-field{grid-column:1/-1}}
 @media(max-width:570px){.student-register-filters{grid-template-columns:1fr}.student-search-field{grid-column:auto}.student-register-filters .btn{width:100%}.student-class-head{align-items:flex-start}.student-register-badges{width:100%}}
+
+/* Private family register */
+.family-student-list{max-height:390px;overflow:auto;padding:5px 8px;border:1px solid var(--line,#e0e6ef);border-radius:12px}
+.family-student-check[hidden]{display:none!important}
+.family-student-check span{min-width:0;overflow-wrap:anywhere}
+.family-hero-actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:18px}
+.family-hero-actions .btn-ghost{background:#fff;color:var(--navy,#15385e)}

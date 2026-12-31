@@ -183,8 +183,9 @@ const DB = (() => {
       // Read all pages in stable order so older tests never disappear.
       const order = table === "parent_contacts" ? "student_id" :
         table === "test_answer_keys" ? "class_id,exam_id" :
-        table === "test_answer_key_editors" || table === "teacher_profiles" ? "user_id" :
+        table === "test_answer_key_editors" || table === "teacher_profiles" || table === "family_profiles" ? "user_id" :
         table === "teacher_subjects" ? "user_id,subject_id" :
+        table === "family_students" ? "user_id,student_id" :
         table === "exam_subject_max" ? "exam_id,subject_id" : "id";
       const result = [];
       for (;;) {
@@ -450,6 +451,20 @@ const DB = (() => {
     if(!res.ok||!result.ok)throw new Error(result.error||"Teacher account operation failed.");
     return result;
   }
+  async function portalSnapshot(){
+    if(mode!=="cloud")return null;
+    const data=await rest("/rest/v1/rpc/ga_portal_snapshot",{method:"POST",body:"{}"});
+    if(!data||!Array.isArray(data.published)||typeof data.boards!=="object")throw Error("Private portal is temporarily unavailable.");
+    return data;
+  }
+  async function familyAdmin(data){
+    if(mode!=="cloud")throw Error("Family accounts require the live database.");
+    const token=await Auth.getToken();if(!token)throw Error("Sign in as academy admin.");
+    const res=await fetch(URL_.replace(/\/$/,"")+"/functions/v1/family-admin",{method:"POST",headers:{apikey:KEY,Authorization:"Bearer "+token,"Content-Type":"application/json"},body:JSON.stringify(data)});
+    let result;try{result=await res.json();}catch{throw Error("Family management is unavailable.");}
+    if(!res.ok||!result.ok)throw Error(result.error||"Family account operation failed.");
+    return result;
+  }
   async function resetDemo() {
     localStorage.removeItem(LS_KEY);
     demoDB = loadDemo();
@@ -459,7 +474,7 @@ const DB = (() => {
   }
 
   return {
-    init, list, insert, upsert, update, removeWhere, removeById, replaceMarks, resetDemo, teacherAdmin, teacherRoster,
+    init, list, insert, upsert, update, removeWhere, removeById, replaceMarks, resetDemo, teacherAdmin, teacherRoster, portalSnapshot, familyAdmin,
     uploadAnswerFile, downloadAnswerFile, removeUnlinkedAnswerFile,
     uploadNoteFile, downloadNoteFile, removeUnlinkedNoteFile,
     get mode() { return mode; },

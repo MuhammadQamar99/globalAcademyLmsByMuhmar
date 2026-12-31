@@ -30,7 +30,7 @@ w.URL.revokeObjectURL=()=>{};
 const originalClick=w.HTMLAnchorElement.prototype.click;
 w.HTMLAnchorElement.prototype.click=function(){if(this.href==="blob:demo-key"){downloaded.filename=this.download;return;}return originalClick.call(this);};
 w.open=()=>{ if(opened) opened.close(); const popup=new JSDOM("<!doctype html><html><title></title><body></body></html>",{url:"https://demo.invalid/"}); opened=popup.window; opened.focus=()=>{}; return opened; };
-w.eval(read("auth.js")+"\n"+read("db.js")+"\n"+read("notes.js")+"\n"+read("staff.js")+"\n"+app);
+w.eval(read("auth.js")+"\n"+read("db.js")+"\n"+read("notes.js")+"\n"+read("staff.js")+"\n"+read("family.js")+"\n"+app);
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const q=sel=>{const el=d.querySelector(sel);assert.ok(el,"Missing "+sel);return el;};
 const db=()=>JSON.parse(w.localStorage.getItem("ga_demo_db_v1"));

@@ -8,7 +8,7 @@ students:[{id:1,class_id:1,roll_no:"GA-9-02",name:"Ali Example",elective_group:"
 exams:[],marks:[],exam_subject_max:[],seq:{classes:4,subjects:4,students:5,exams:0,marks:0}};
 w.APP_CONFIG={};w.scrollTo=()=>{};w.HTMLElement.prototype.scrollIntoView=()=>{};w.confirm=()=>true;
 w.localStorage.setItem("ga_demo_db_v1",JSON.stringify(fixture));w.localStorage.setItem("ga_auth_session_v1",JSON.stringify({access_token:"demo",email:"admin@example.test",expires_at:4102444800,demo:true}));
-let err;w.addEventListener("error",e=>err=e.error||Error(e.message));w.eval(["auth.js","db.js","notes.js","staff.js","app.js"].map(read).join("\n"));
+let err;w.addEventListener("error",e=>err=e.error||Error(e.message));w.eval(["auth.js","db.js","notes.js","staff.js","family.js","app.js"].map(read).join("\n"));
 const wait=async(fn,desc)=>{for(let i=0;i<80;i++){if(err)throw err;if(fn())return;await new Promise(r=>setTimeout(r,15));}throw Error("Timeout "+desc);};
 const q=s=>{const el=d.querySelector(s);assert.ok(el,s);return el;};
 const rows=()=>Array.from(d.querySelectorAll("[data-register-student]")).map(el=>Number(el.dataset.registerStudent));

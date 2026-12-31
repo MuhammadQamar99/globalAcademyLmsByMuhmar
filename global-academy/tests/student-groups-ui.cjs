@@ -10,7 +10,7 @@ const fixture={classes:[{id:1,name:"Class 9"}],subjects:[{id:1,class_id:1,name:"
 w.APP_CONFIG={};w.scrollTo=()=>{};w.HTMLElement.prototype.scrollIntoView=()=>{};w.confirm=()=>true;
 w.localStorage.setItem("ga_demo_db_v1",JSON.stringify(fixture));w.localStorage.setItem("ga_auth_session_v1",JSON.stringify({access_token:"demo",email:"admin@example.test",expires_at:4102444800,demo:true}));
 let err;w.addEventListener("error",e=>{err=e.error||Error(e.message);});
-w.eval(["auth.js","db.js","notes.js","staff.js","app.js"].map(read).join("\n"));
+w.eval(["auth.js","db.js","notes.js","staff.js","family.js","app.js"].map(read).join("\n"));
 const wait=async(fn,desc)=>{for(let i=0;i<70;i++){if(err)throw err;if(fn())return;await new Promise(r=>setTimeout(r,15));}throw Error("Timeout "+desc);};
 const q=sel=>{const el=d.querySelector(sel);assert.ok(el,sel);return el;};
 const db=()=>JSON.parse(w.localStorage.getItem("ga_demo_db_v1"));
